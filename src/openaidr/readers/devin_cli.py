@@ -148,10 +148,11 @@ class DevinCliReader:
 
     def __init__(self, root: Path | None = None) -> None:
         self._root = (root if root is not None else default_root()).resolve()
-        #: Per session, a digest of the session `collect_file` last returned.
-        #: In memory only (ADR-0011). What is re-emitted is decided by
-        #: comparing outputs, never by reasoning about which input an event
-        #: touched (ADR-0018).
+        #: Per session still in the store, a digest of the session
+        #: `collect_file` last returned. In memory only (ADR-0011). A session
+        #: the store no longer contains drops its digest. What is re-emitted
+        #: is decided by comparing outputs, never by reasoning about which
+        #: input an event touched (ADR-0018).
         self._emitted: dict[str, bytes] = {}
 
     def collect(self, window: Window) -> tuple[list[Session], list[ReaderFailure]]:
@@ -207,6 +208,17 @@ class DevinCliReader:
             if self._emitted.get(session.session_id) != digest:
                 self._emitted[session.session_id] = digest
                 changed.append(session)
+        # Hidden rows stay in the store, so they keep a digest. Only a row
+        # that is gone, and the sub-agents its heads named, drops one.
+        present: set[str] = set()
+        for row in store.rows:
+            present.add(f"{self.agent_kind}:{row.id}")
+            present.update(
+                f"{self.agent_kind}:{row.id}:{agent}"
+                for agent, _head in store.heads.get(row.id, ())
+            )
+        for gone in self._emitted.keys() - present:
+            del self._emitted[gone]
         failures.extend(self._failure(message) for message in logs.failures)
         return changed, failures
 

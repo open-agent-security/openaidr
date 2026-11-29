@@ -1311,6 +1311,46 @@ def test_a_log_parse_failure_is_reported_from_collect(tmp_path: Path) -> None:
 # --- growing stores ---------------------------------------------------------------
 
 
+def test_collect_file_drops_the_digest_of_a_removed_session(tmp_path: Path) -> None:
+    """A session the store no longer contains drops its digest.
+
+    The reader keeps one digest per session still in the store. Hiding a
+    session leaves the row, so the digest stays, and the other session is
+    not returned again. Deleting the row drops the digest. The same session
+    coming back is new, so it is returned.
+    """
+    root = tmp_path / "cli"
+    store = create_store(root)
+    write_session(store, StoredSession(id="a", nodes=[Node(1, None, user("x"))], main_chain_id=1))
+    write_session(store, StoredSession(id="b", nodes=[Node(1, None, user("y"))], main_chain_id=1))
+    reader = DevinCliReader(root=root)
+    first, _ = reader.collect_file(store)
+    assert sorted(s.session_id for s in first) == ["devin:a", "devin:b"]
+
+    db = sqlite3.connect(store)
+    db.execute("UPDATE sessions SET hidden = 1 WHERE id = 'b'")
+    db.commit()
+    db.close()
+    hidden, failures = reader.collect_file(store)
+    assert failures == []
+    assert hidden == []
+    assert set(reader._emitted) == {"devin:a", "devin:b"}
+
+    db = sqlite3.connect(store)
+    db.execute("DELETE FROM message_nodes WHERE session_id = 'b'")
+    db.execute("DELETE FROM sessions WHERE id = 'b'")
+    db.commit()
+    db.close()
+    again, failures = reader.collect_file(store)
+    assert failures == []
+    assert again == []
+    assert set(reader._emitted) == {"devin:a"}
+
+    write_session(store, StoredSession(id="b", nodes=[Node(1, None, user("y"))], main_chain_id=1))
+    restored, _ = reader.collect_file(store)
+    assert [s.session_id for s in restored] == ["devin:b"]
+
+
 def test_collect_file_returns_only_sessions_with_new_rows(tmp_path: Path) -> None:
     root = tmp_path / "cli"
     store = create_store(root)
