@@ -269,7 +269,7 @@ ADR-0011's discipline, applied to a database (ADR-0018):
 | Rule | Detail |
 |---|---|
 | Committed unit | A committed row: what a newline-terminated record is to JSONL |
-| What is held | Per session, a digest of the session last returned. In memory, never persisted |
+| What is held | Per session still in the store, a digest of the session last returned. A session the store no longer contains drops its digest. In memory, never persisted |
 | `collect_file(path)` | Any path under the data root that can change a session: `sessions.db`, `sessions.db-wal` (a WAL commit changes only `-wal`), a run log, a session lock. Every session is rebuilt; those whose digest differs are returned. Any other path: nothing |
 | The invariant | After any event, a consumer that replaced the sessions returned holds exactly what a cold read returns. One session's lock changes another's placement, so outputs are compared rather than inputs traced (ADR-0018) |
 | Replaced store | Needs no special case: content that differs is returned, identical content is not |
