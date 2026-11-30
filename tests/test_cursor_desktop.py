@@ -430,6 +430,53 @@ def test_collect_file_returns_only_the_conversations_that_changed(
     assert [s.session_id for s in changed] == ["cursor:b"]
 
 
+def test_collect_file_drops_the_digest_of_a_removed_conversation(
+    tmp_path: Path, user_data: Path
+) -> None:
+    """A desktop conversation the database no longer holds drops its digest.
+
+    A CLI session's digest stays when the database drops a conversation.
+    Removing that CLI store does not drop the desktop conversation that remains.
+    The removed conversation coming back is new, so it is returned.
+    """
+    reader = _reader(tmp_path, user_data)
+    home = tmp_path / "home" / ".cursor"
+    cli = Conversation("cli")
+    cli.user("stay")
+    store = cli.write(home / "chats")
+    a = Conversation("a")
+    a.user("one")
+    db = a.write_desktop(user_data)
+    b = Conversation("b")
+    b.user("two")
+    b.write_desktop(user_data)
+
+    assert [s.session_id for s in reader.collect_file(store)[0]] == ["cursor:cli"]
+    assert sorted(s.session_id for s in reader.collect_file(db)[0]) == ["cursor:a", "cursor:b"]
+
+    connection = sqlite3.connect(db)
+    connection.execute("DELETE FROM cursorDiskKV WHERE key = ?", ("composerData:b",))
+    connection.commit()
+    connection.close()
+    removed, failures = reader.collect_file(db)
+    assert failures == [] and removed == []
+    assert "cursor:b" not in reader._digests
+    assert "cursor:a" in reader._digests
+    assert "cursor:cli" in reader._digests
+    assert reader.collect_file(store) == ([], [])
+
+    b.write_desktop(user_data)
+    restored, _ = reader.collect_file(db)
+    assert [s.session_id for s in restored] == ["cursor:b"]
+
+    store.unlink()
+    gone, failures = reader.collect_file(store)
+    assert failures == [] and gone == []
+    assert "cursor:cli" not in reader._digests
+    assert "cursor:a" in reader._digests
+    assert "cursor:b" in reader._digests
+
+
 def test_a_new_log_line_returns_the_session_it_enriches(tmp_path: Path, user_data: Path) -> None:
     c = Conversation("c1")
     c.user("go")

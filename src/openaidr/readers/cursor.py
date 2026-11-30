@@ -961,7 +961,13 @@ class CursorReader:
         ).absolute()
         self._ide_logs = CursorIdeLogs(self._user_data / IDE_LOGS)
         self._composers: dict[str, tuple[str, _Composer | None, str | None]] = {}
+        #: Session id -> digest of the session `collect_file` last returned.
+        #: A CLI store that is gone drops its digest, and so does a desktop
+        #: conversation the state database no longer holds. `_cli_ids` names
+        #: the sessions that came from a CLI store, so a desktop pass does
+        #: not drop those.
         self._digests: dict[str, str] = {}
+        self._cli_ids: set[str] = set()
 
     def locations(self) -> tuple[Path, ...]:
         """Where the stores, the transcripts and the debug logs live, and the
@@ -976,6 +982,8 @@ class CursorReader:
 
     def collect(self, window: Window) -> tuple[list[Session], list[ReaderFailure]]:
         stores, failures = self._discover()
+        if not failures:
+            self._forget_absent_cli_stores(stores)
         root_state = self._refresh_logs(failures)
         read = [self._read(path, root_state, failures) for path in stores]
         sessions: list[Session] = []
@@ -991,7 +999,11 @@ class CursorReader:
 
     def collect_file(self, path: Path) -> tuple[list[Session], list[ReaderFailure]]:
         """Rebuild the sessions one changed file names, and return those that
-        differ from what was last returned for them."""
+        differ from what was last returned for them.
+
+        A CLI store that is gone drops the digest of its session. A desktop
+        conversation the state database no longer holds drops its digest too.
+        """
         path = path.absolute()
         failures: list[ReaderFailure] = []
         chats = self._root / CHATS
@@ -1011,6 +1023,8 @@ class CursorReader:
             calls |= before_calls
             stores, discovery = self._discover()
             failures.extend(discovery)
+            if not discovery:
+                self._forget_absent_cli_stores(stores)
             for store in stores:
                 info = _sub_agent_call(store)
                 if store.parent.name in conversations or (info is not None and info in calls):
@@ -1023,13 +1037,19 @@ class CursorReader:
             root_state = self._refresh_logs(failures)
             stores, discovery = self._discover()
             failures.extend(discovery)
+            if not discovery:
+                self._forget_absent_cli_stores(stores)
             targets.extend(store for store in stores if store.parent.name == path.stem)
             # The desktop app writes its transcripts to the same place.
+            # Tag the CLI sessions first, so the desktop pass does not drop them.
             desktop = f"{SOURCE}:{path.stem}"
-            return self._changed(
-                [self._read(store, root_state, failures) for store in targets]
-                + [s for s in self._desktop_sessions(failures) if s.session_id == desktop]
-            ), failures
+            cli = self._read_stores(targets, root_state, failures)
+            desktop_sessions = [
+                session
+                for session in self._desktop_sessions(failures)
+                if session.session_id == desktop
+            ]
+            return self._changed([*cli, *desktop_sessions]), failures
         elif (
             path.is_relative_to(self._data_root / PROJECTS)
             and path.name == SERVER_METADATA
@@ -1040,15 +1060,55 @@ class CursorReader:
             root_state = self._refresh_logs(failures)
             stores, discovery = self._discover()
             failures.extend(discovery)
-            return self._changed(
-                [self._read(store, root_state, failures) for store in stores]
-                + self._desktop_sessions(failures)
-            ), failures
+            if not discovery:
+                self._forget_absent_cli_stores(stores)
+            cli = self._read_stores(stores, root_state, failures)
+            return self._changed([*cli, *self._desktop_sessions(failures)]), failures
         else:
             return [], []
-        return self._changed(
-            [self._read(store, root_state, failures) for store in targets]
-        ), failures
+        return self._changed(self._read_stores(targets, root_state, failures)), failures
+
+    def _read_stores(
+        self, stores: Sequence[Path], root_state: str | None, failures: list[ReaderFailure]
+    ) -> list[Session | None]:
+        """Read each store. A store that is gone drops its CLI digest."""
+        sessions: list[Session | None] = []
+        for store in stores:
+            session = self._read(store, root_state, failures)
+            if session is None and _missing(store):
+                self._forget_cli_agent(store.parent.name)
+            elif session is not None:
+                self._cli_ids.add(session.session_id)
+            sessions.append(session)
+        return sessions
+
+    def _forget_cli_agent(self, agent_id: str) -> None:
+        """Drop digests for the CLI session, or sub-agent, whose store was `agent_id`."""
+        self._drop_cli_ids([sid for sid in self._cli_ids if _leaf_id(sid) == agent_id])
+
+    def _forget_absent_cli_stores(self, stores: Sequence[Path]) -> None:
+        """Drop CLI digests whose store a complete discovery no longer lists."""
+        present = {store.parent.name for store in stores}
+        self._drop_cli_ids([sid for sid in self._cli_ids if _leaf_id(sid) not in present])
+
+    def _drop_cli_ids(self, session_ids: list[str]) -> None:
+        for session_id in session_ids:
+            self._cli_ids.discard(session_id)
+            self._digests.pop(session_id, None)
+
+    def _forget_desktop(self) -> None:
+        """Drop digests for desktop conversations the database no longer holds.
+
+        A CLI session shares this map. Its id is in `_cli_ids`, so this pass
+        leaves that digest in place.
+        """
+        held = set(self._composers)
+        for session_id in list(self._digests):
+            if session_id in self._cli_ids:
+                continue
+            if _leaf_id(session_id) in held:
+                continue
+            del self._digests[session_id]
 
     def _changed(self, sessions: Sequence[Session | None]) -> list[Session]:
         """The sessions whose digest differs from the one last returned."""
@@ -1072,6 +1132,7 @@ class CursorReader:
             info = path.stat()
         except FileNotFoundError:
             self._composers = {}
+            self._forget_desktop()
             return []
         except OSError as error:
             failures.append(self._failure(f"{path}: {error}"))
@@ -1122,6 +1183,7 @@ class CursorReader:
             sessions.append(
                 _session(composer.store, composer.meta_json, cwd, placement, rows, names)
             )
+        self._forget_desktop()
         return sessions
 
     def _refresh_logs(self, failures: list[ReaderFailure]) -> str | None:
@@ -1279,6 +1341,25 @@ class CursorReader:
 
     def _failure(self, message: str) -> ReaderFailure:
         return ReaderFailure(agent_kind=self.agent_kind, message=message)
+
+
+def _missing(path: Path) -> bool:
+    """True when `path` is not on disk. Any other stat failure is not absence."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _leaf_id(session_id: str) -> str | None:
+    """The store directory, or desktop composer id, at the end of a session id."""
+    prefix = f"{SOURCE}:"
+    if not session_id.startswith(prefix):
+        return None
+    return session_id[len(prefix) :].rsplit(":", 1)[-1]
 
 
 def _sub_agent_call(store: Path) -> str | None:
