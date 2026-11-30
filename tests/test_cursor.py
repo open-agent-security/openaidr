@@ -873,6 +873,65 @@ def test_collect_file_returns_a_session_only_when_it_changed(home: Path, logs: P
     assert reader.collect_file(home / "cli-config.json") == ([], [])
 
 
+def test_collect_file_drops_the_digest_of_a_removed_store(home: Path, logs: Path) -> None:
+    """A CLI store that is gone drops its digest.
+
+    The reader keeps one digest per session it returned. Removing one store
+    drops that session and a sub-agent whose store it was. Another session
+    stays, and is not returned again. A store that is still there but cannot
+    be parsed keeps its digest. The removed session coming back is new, so
+    it is returned. A later discovery drops a store it no longer lists.
+    """
+    reader = _reader(home, logs)
+    parent = Conversation("p1")
+    parent.user("go")
+    parent_store = parent.write(home / "chats")
+    child = Conversation(
+        "c1",
+        subagent={
+            "parentAgentId": "p1",
+            "rootParentAgentId": "p1",
+            "toolCallId": "call",
+            "typeName": "explore",
+        },
+    )
+    child.user("look")
+    child_store = child.write(home / "chats")
+    other = Conversation("b1", cwd="/work/other")
+    other.user("stay")
+    other_store = other.write(home / "chats")
+
+    assert [s.session_id for s in reader.collect_file(parent_store)[0]] == ["cursor:p1"]
+    assert [s.session_id for s in reader.collect_file(child_store)[0]] == ["cursor:p1:c1"]
+    assert [s.session_id for s in reader.collect_file(other_store)[0]] == ["cursor:b1"]
+
+    child_store.with_name(child_store.name + "-wal").unlink(missing_ok=True)
+    child_store.with_name(child_store.name + "-shm").unlink(missing_ok=True)
+    child_store.write_bytes(b"not a database")
+    unreadable, failures = reader.collect_file(child_store)
+    assert unreadable == [] and failures
+    assert "cursor:p1:c1" in reader._digests
+    assert reader.collect_file(parent_store) == ([], [])
+
+    child_store.unlink()
+    removed, failures = reader.collect_file(child_store)
+    assert failures == [] and removed == []
+    assert "cursor:p1:c1" not in reader._digests
+    assert "cursor:p1" in reader._digests
+    assert reader.collect_file(other_store) == ([], [])
+
+    child.write(home / "chats")
+    restored, _ = reader.collect_file(child_store)
+    assert [s.session_id for s in restored] == ["cursor:p1:c1"]
+
+    other_store.unlink()
+    log = cs.write_log(logs, [cs.turn_start(T0, "p1", "req-1")])
+    _listed, failures = reader.collect_file(log)
+    assert failures == []
+    assert "cursor:b1" not in reader._digests
+    assert "cursor:p1" in reader._digests
+
+
 def test_a_cold_read_matches_what_the_incremental_reads_returned(home: Path, logs: Path) -> None:
     reader = _reader(home, logs)
     c = Conversation("a1")
