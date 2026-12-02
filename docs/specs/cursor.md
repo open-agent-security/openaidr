@@ -281,8 +281,8 @@ typed outcome. They are not read (ADR-0039).
 | Field | Read as |
 |---|---|
 | `conversationState` | The root: `~` and the base64 of the `ConversationStateStructure`, else its hex, as Cursor itself decodes it (Source). `~` alone, or an empty root, is no conversation yet |
-| `composerId` | The agent id: the session is `cursor:<composerId>` |
-| `subagentInfo` | `rootParentConversationId`, `parentComposerId` and `toolCallId`. A sub-agent is `cursor:<rootParentConversationId>:<composerId>`, as for the CLI |
+| `composerId` | Not read. The session id is the suffix of the `composerData` key, `cursor:<id>` |
+| `subagentInfo` | `rootParentConversationId`, `parentComposerId` and `toolCallId`. A sub-agent is `cursor:<rootParentConversationId>:<child>`, where `<child>` is that conversation's key suffix, as for the CLI |
 | `name` | The title. Cursor names a conversation from its first message |
 | `createdAt`, `lastUpdatedAt` | Milliseconds: the start when the root has none, and an activity time |
 | `modelConfig.modelName` | The model, when no response states one. `default` is Cursor's Auto |

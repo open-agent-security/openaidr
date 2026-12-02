@@ -158,6 +158,17 @@ def test_a_conversation_with_no_root_yet_is_no_session(tmp_path: Path, user_data
     assert _read(tmp_path, user_data) == {}
 
 
+def test_a_different_composer_id_field_does_not_rename_the_session(
+    tmp_path: Path, user_data: Path
+) -> None:
+    """The JSON `composerId` is not the session id. The key suffix is."""
+    c = Conversation("c1")
+    c.user("hello")
+    c.write_desktop(user_data, extra={"composerId": "other"})
+
+    assert set(_read(tmp_path, user_data)) == {"cursor:c1"}
+
+
 def test_a_sub_agent_is_its_roots_child_and_runs_where_its_parent_does(
     tmp_path: Path, user_data: Path
 ) -> None:
