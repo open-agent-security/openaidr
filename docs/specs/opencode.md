@@ -160,7 +160,7 @@ and trailing commas are read.
 | Field | Source |
 |---|---|
 | `started_at` | `session.time_created` |
-| `last_activity_at` | The newest of `session.time_updated`, each message's `time.created` and `time.completed`, and each part's `time_created` |
+| `last_activity_at` | The newest of `session.time_updated`, each message's `time.created` and `time.completed`, and each part's `time_created` and `time_updated` |
 | `model` | The last response's model, else `session.model.id` |
 | `working_directory` | `session.directory` |
 | `agent_version` | `session.version`, the OpenCode version that made the session |
@@ -193,11 +193,11 @@ not.
 - **Cold**: every database. With a window, only sessions with a session,
   message or part row whose `time_updated` is in the window are read. A
   session's last activity then decides.
-- **Incremental**: a change to a database or its `-wal` file reads the
+- **Incremental**: a change to a database or its `-wal` or `-shm` file reads the
   sessions with a row whose `time_updated` is at or after the newest time the
   last read saw, less 5 seconds. A session is returned only when it differs
   from the last one returned for it.
-- **Locations**: the data directory.
+- **Locations**: the data directory. `$OPENCODE_DB` also adds the parent of a file it names outside that directory.
 
 ## Failure behavior
 
