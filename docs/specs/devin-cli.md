@@ -304,7 +304,7 @@ All additive, with defaults, so no constructor changes. Filled for both kinds.
 | `delegate` | `Agent`, `Task` | `run_subagent` | `agent` (`profile`) |
 | `skill` | `Skill` | `skill` | `skill` (`skill` or `name`) |
 | `mcp` | Any call with an `mcp_server` | Any call with an `mcp_server` | — |
-| `other` | `TodoWrite`, `ExitPlanMode`, `EnterPlanMode`, `AskUserQuestion`, `SlashCommand`, the MCP resource tools, `ToolSearch`, `TaskCreate`, `TaskOutput`, `TaskStop`, `SendMessage`, `ListAgents`, `SubagentHandback`, `Artifact`, `ReportFindings`, `SendUserFile` | `read_subagent`, `todo_write`, `exit_plan_mode`, `request_scope`, `mcp_list_servers`, `mcp_list_tools`, `mcp_read_resource` | — |
+| `other` | `TodoWrite`, `ExitPlanMode`, `EnterPlanMode`, `AskUserQuestion`, `SlashCommand`, the MCP resource tools, `ToolSearch`, `TaskCreate`, `TaskUpdate`, `TaskList`, `TaskGet`, `ScheduleWakeup`, `TaskOutput`, `TaskStop`, `SendMessage`, `ListAgents`, `SubagentHandback`, `Artifact`, `ReportFindings`, `SendUserFile` | `read_subagent`, `todo_write`, `exit_plan_mode`, `request_scope`, `mcp_list_servers`, `mcp_list_tools`, `mcp_read_resource` | — |
 
 A Devin call the table does not name is `other` when Devin declared an ACP
 kind for it in `tool_call_state` (ADR-0025): known to be Devin's own, with no
