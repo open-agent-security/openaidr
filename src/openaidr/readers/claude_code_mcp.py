@@ -329,10 +329,21 @@ def cache_roots() -> tuple[Path, ...]:
     return (base / "claude-cli-nodejs",)
 
 
+#: One `mcp-logs-*` directory as `_walk_log_dirs` reports it: the directory,
+#: and `(path, server, cache project directory)` for each `*.jsonl` in it,
+#: names sorted.
+_LogDir = tuple[Path, tuple[tuple[Path, str, str], ...]]
+
+#: Per directory path, the names a walk listed there and what they made.
+_LogDirMemo = dict[str, tuple[tuple[str, ...], _LogDir]]
+
+
 def _walk_log_dirs(
-    root: Path, walk: Callable[..., Iterator[tuple[str, list[str], list[str]]]] = os.walk
-) -> tuple[list[tuple[Path, list[str]]], list[OSError]]:
-    """Every `mcp-logs-*` directory under `root`, with the `*.jsonl` names in
+    root: Path,
+    walk: Callable[..., Iterator[tuple[str, list[str], list[str]]]] = os.walk,
+    memo: _LogDirMemo | None = None,
+) -> tuple[list[_LogDir], list[OSError]]:
+    """Every `mcp-logs-*` directory under `root`, with the `*.jsonl` files in
     it, and every subtree scan `glob()` would have silently dropped.
 
     Same gap as `_discover_transcripts` in `claude_code.py`, one directory
@@ -344,14 +355,43 @@ def _walk_log_dirs(
     (`no_log_for_session`) rather than as withheld. `os.walk`'s `onerror` is
     the one stdlib primitive still willing to name the directory it could not
     scan; each error's `filename` attribute is that directory.
+
+    With `memo`, a directory listing the same names as last time gives the
+    same objects as last time: a cache holds over ten thousand of these
+    directories, and building a path for every log in each on every read
+    costs more than reading the few that grew. The result depends on nothing
+    but the directory's path and its names, so equal names are an exact test.
+    Equal objects also make the incremental reader's comparison of one pass
+    with the last cheap.
     """
-    log_dirs: list[tuple[Path, list[str]]] = []
+    log_dirs: list[_LogDir] = []
     failures: list[OSError] = []
+    seen: set[str] = set()
     for dirpath, _dirnames, filenames in walk(root, onerror=failures.append):
-        path = Path(dirpath)
-        if path.name.startswith(_LOG_DIR_PREFIX):
-            names = sorted(name for name in filenames if name.endswith(".jsonl"))
-            log_dirs.append((path, names))
+        if not os.path.basename(dirpath).startswith(_LOG_DIR_PREFIX):
+            continue
+        names = tuple(filenames)
+        cached = memo.get(dirpath) if memo is not None else None
+        if cached is not None and cached[0] == names:
+            log_dir = cached[1]
+        else:
+            directory = Path(dirpath)
+            server = directory.name[len(_LOG_DIR_PREFIX) :]
+            project = directory.parent.name
+            log_dir = (
+                directory,
+                tuple(
+                    (directory / name, server, project)
+                    for name in sorted(name for name in filenames if name.endswith(".jsonl"))
+                ),
+            )
+            if memo is not None:
+                memo[dirpath] = (names, log_dir)
+        seen.add(dirpath)
+        log_dirs.append(log_dir)
+    if memo is not None:
+        for gone in memo.keys() - seen:
+            del memo[gone]
     log_dirs.sort(key=lambda item: item[0])
     return log_dirs, failures
 
@@ -441,13 +481,15 @@ class _IncrementalMCPLogReader:
     def __init__(self, roots: tuple[Path, ...] | None = None) -> None:
         self._roots = roots
         self._walk = CachedWalk()
+        self._memos: dict[Path, _LogDirMemo] = {}
         self._files: dict[Path, _IncrementalMCPFile] = {}
         self._last: tuple[object, MCPLogIndex] | None = None
 
     def read(self) -> MCPLogIndex:
-        discovered = _discover_mcp_logs(self._roots, self._walk.walk)
+        discovered = _discover_mcp_logs(self._roots, self._walk.walk, self._memos)
         if isinstance(discovered, MCPLogIndex):
             self._files.clear()
+            self._memos.clear()
             self._last = None
             return discovered
         results: dict[Path, list[str] | OSError | UnicodeDecodeError] = {}
@@ -507,6 +549,7 @@ class _DiscoveredLogs:
 def _discover_mcp_logs(
     roots: tuple[Path, ...] | None,
     walk: Callable[..., Iterator[tuple[str, list[str], list[str]]]] = os.walk,
+    memos: dict[Path, _LogDirMemo] | None = None,
 ) -> MCPLogIndex | _DiscoveredLogs:
     """The log files to fold, or the finished index when no cache root exists."""
     candidates = cache_roots() if roots is None else roots
@@ -590,7 +633,9 @@ def _discover_mcp_logs(
     # roots -- the same reason an unscanned subdirectory below sets this flag.
     discovery_incomplete = root_probe_incomplete
     for root in present:
-        log_dirs, walk_failures = _walk_log_dirs(root, walk)
+        log_dirs, walk_failures = _walk_log_dirs(
+            root, walk, None if memos is None else memos.setdefault(root, {})
+        )
         # Whatever level of the tree it failed at, a directory that could not be
         # scanned yields no file names, so nothing bounds what was inside it --
         # not the servers, and not the session ids. It is deliberately not
@@ -600,10 +645,8 @@ def _discover_mcp_logs(
         # the stronger claim, unstated (ADR-0009).
         discovery_incomplete = discovery_incomplete or bool(walk_failures)
         unreadable.extend(str(error.filename) for error in walk_failures)
-        for directory, names in log_dirs:
-            server = directory.name[len(_LOG_DIR_PREFIX) :]
-            project = directory.parent.name
-            files.extend((directory / name, server, project) for name in names)
+        for _directory, entries in log_dirs:
+            files.extend(entries)
     return _DiscoveredLogs(
         files=tuple(files),
         unreadable=tuple(unreadable),

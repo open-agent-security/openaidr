@@ -78,8 +78,13 @@ SOURCE = "claude"
 #: Bound retained projections by both file count and bytes read from their
 #: sources. Source bytes are a cheap size proxy, not a Python heap limit. An
 #: evicted file is read from byte zero when requested again.
+#:
+#: A long Claude Code session's transcript passes 10 MB, so at 16 MB two of
+#: them read in turn evicted each other and each read rebuilt one from byte
+#: zero. 64 MB holds several; on a real machine peak memory did not measurably
+#: change.
 _MAX_INCREMENTAL_FILES = 128
-_MAX_INCREMENTAL_BYTES = 16 * 1024 * 1024
+_MAX_INCREMENTAL_BYTES = 64 * 1024 * 1024
 
 #: A subagent's transcript lives under this directory beside its parent's file.
 _SUBAGENT_DIR = "subagents"
@@ -2587,6 +2592,31 @@ def _discover_transcripts(
     """
     files: list[Path] = []
     failures: list[OSError] = []
+    try:
+        resolved_root: Path | None = root.resolve()
+    except (RuntimeError, OSError):
+        resolved_root = None
     for dirpath, _dirnames, filenames in walk(root, onerror=failures.append):
         files.extend(Path(dirpath) / name for name in filenames if name.endswith(".jsonl"))
-    return sorted(path for path in files if _is_transcript(path, root)), failures
+    return sorted(
+        path for path in files if _is_listed_transcript(path, root, resolved_root)
+    ), failures
+
+
+def _is_listed_transcript(path: Path, root: Path, resolved_root: Path | None) -> bool:
+    """`_is_transcript` for a path a walk of `root` listed, without resolving it.
+
+    A walk that does not follow symlinks reaches a file through real
+    directories only, so unless the file is itself a symlink it resolves to
+    `root` resolved plus the same names below it. `_subagents_directory` then
+    reads the same names it would after resolving both, and resolving each of
+    thousands of files costs a system call per path component on every walk.
+    A symlinked file, or a root that does not resolve, takes the full path.
+    """
+    if resolved_root is None or path.suffix != ".jsonl" or os.path.islink(path):
+        return _is_transcript(path, root)
+    try:
+        below = path.relative_to(root).parts
+    except ValueError:
+        return _is_transcript(path, root)
+    return _SUBAGENT_DIR not in below[:-1] or path.name.startswith("agent-")
