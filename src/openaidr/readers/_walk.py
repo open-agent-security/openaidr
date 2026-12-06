@@ -19,8 +19,10 @@ change. Anything that fails, or differs, falls
 back to the real `scandir`, so errors reach `onerror` exactly as before.
 
 A symlink's target can change without its parent changing, so a symlink entry
-is classified again on every walk, as `os.walk` does, and whether to descend
-into a directory is decided with a fresh `islink`, as `os.walk` does.
+is classified again on every walk, as `os.walk` does. Whether an entry is a
+symlink at all cannot change without its parent changing, so that comes from
+the listing: `os.walk` asks `islink` of every directory it descends into,
+which here would be one more system call per directory on every walk.
 """
 
 from __future__ import annotations
@@ -72,16 +74,24 @@ class CachedWalk:
                 continue
             dirs: list[str] = []
             nondirs: list[str] = []
+            links: set[str] = set()
             for name, is_dir, is_symlink in entries:
                 if is_symlink:
+                    links.add(name)
                     # Its target may have changed with no change to this
                     # directory: classify it now, as `entry.is_dir()` would.
                     is_dir = _is_dir(functools.partial(os.stat, os.path.join(current, name)))
                 (dirs if is_dir else nondirs).append(name)
+            listed = frozenset(dirs)
             yield current, dirs, nondirs
             for name in reversed(dirs):
                 path = os.path.join(current, name)
-                if not os.path.islink(path):
+                # Whether a listed name is a symlink is part of the listing just
+                # checked against the directory's key: replacing a directory with
+                # a symlink changes its parent. A name the caller added is not in
+                # the listing, so it is asked about, as `os.walk` asks.
+                is_link = name in links if name in listed else os.path.islink(path)
+                if not is_link:
                     stack.append(path)
         # Only a walk that finished knows which directories are gone.
         for path in self._listings.keys() - seen:
