@@ -31,10 +31,12 @@ import platform
 import re
 import stat
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
+
+from openaidr.readers._walk import CachedWalk
 
 __all__ = [
     "MCPCallOutcome",
@@ -327,7 +329,9 @@ def cache_roots() -> tuple[Path, ...]:
     return (base / "claude-cli-nodejs",)
 
 
-def _walk_log_dirs(root: Path) -> tuple[list[tuple[Path, list[str]]], list[OSError]]:
+def _walk_log_dirs(
+    root: Path, walk: Callable[..., Iterator[tuple[str, list[str], list[str]]]] = os.walk
+) -> tuple[list[tuple[Path, list[str]]], list[OSError]]:
     """Every `mcp-logs-*` directory under `root`, with the `*.jsonl` names in
     it, and every subtree scan `glob()` would have silently dropped.
 
@@ -343,7 +347,7 @@ def _walk_log_dirs(root: Path) -> tuple[list[tuple[Path, list[str]]], list[OSErr
     """
     log_dirs: list[tuple[Path, list[str]]] = []
     failures: list[OSError] = []
-    for dirpath, _dirnames, filenames in os.walk(root, onerror=failures.append):
+    for dirpath, _dirnames, filenames in walk(root, onerror=failures.append):
         path = Path(dirpath)
         if path.name.startswith(_LOG_DIR_PREFIX):
             names = sorted(name for name in filenames if name.endswith(".jsonl"))
@@ -436,11 +440,12 @@ class _IncrementalMCPLogReader:
 
     def __init__(self, roots: tuple[Path, ...] | None = None) -> None:
         self._roots = roots
+        self._walk = CachedWalk()
         self._files: dict[Path, _IncrementalMCPFile] = {}
         self._last: tuple[object, MCPLogIndex] | None = None
 
     def read(self) -> MCPLogIndex:
-        discovered = _discover_mcp_logs(self._roots)
+        discovered = _discover_mcp_logs(self._roots, self._walk.walk)
         if isinstance(discovered, MCPLogIndex):
             self._files.clear()
             self._last = None
@@ -499,7 +504,10 @@ class _DiscoveredLogs:
     discovery_incomplete: bool
 
 
-def _discover_mcp_logs(roots: tuple[Path, ...] | None) -> MCPLogIndex | _DiscoveredLogs:
+def _discover_mcp_logs(
+    roots: tuple[Path, ...] | None,
+    walk: Callable[..., Iterator[tuple[str, list[str], list[str]]]] = os.walk,
+) -> MCPLogIndex | _DiscoveredLogs:
     """The log files to fold, or the finished index when no cache root exists."""
     candidates = cache_roots() if roots is None else roots
     present: list[Path] = []
@@ -582,7 +590,7 @@ def _discover_mcp_logs(roots: tuple[Path, ...] | None) -> MCPLogIndex | _Discove
     # roots -- the same reason an unscanned subdirectory below sets this flag.
     discovery_incomplete = root_probe_incomplete
     for root in present:
-        log_dirs, walk_failures = _walk_log_dirs(root)
+        log_dirs, walk_failures = _walk_log_dirs(root, walk)
         # Whatever level of the tree it failed at, a directory that could not be
         # scanned yields no file names, so nothing bounds what was inside it --
         # not the servers, and not the session ids. It is deliberately not

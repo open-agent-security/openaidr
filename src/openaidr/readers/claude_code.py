@@ -34,7 +34,7 @@ import os
 import re
 import stat
 from collections import Counter, OrderedDict, defaultdict, deque
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -58,6 +58,7 @@ from openaidr.model import (
     Turn,
     span_id,
 )
+from openaidr.readers._walk import CachedWalk
 from openaidr.readers.base import ReaderFailure, Window
 from openaidr.readers.claude_code_mcp import (
     MCPCallOutcome,
@@ -401,6 +402,8 @@ class ClaudeCodeReader:
         self._mcp_logs: MCPLogIndex | None = mcp_logs
         self._incremental: OrderedDict[Path, _IncrementalProjection] = OrderedDict()
         self._incremental_mcp_logs = _IncrementalMCPLogReader()
+        #: Directory listings kept across `collect_file` calls (`_walk.py`).
+        self._walk = CachedWalk()
 
     def collect(self, window: Window) -> tuple[list[Session], list[ReaderFailure]]:
         try:
@@ -624,7 +627,7 @@ class ClaudeCodeReader:
             if self._injected_mcp_logs is not None
             else self._incremental_mcp_logs.read()
         )
-        jsonl_paths, walk_failures = _discover_transcripts(self._root)
+        jsonl_paths, walk_failures = _discover_transcripts(self._root, self._walk.walk)
         failures = [
             # Mirrors `collect()`'s treatment of these paths: the log itself
             # could still be read, only these files inside it could not, and
@@ -636,7 +639,17 @@ class ClaudeCodeReader:
             ReaderFailure(agent_kind=self.agent_kind, message=f"{error.filename}: {error}")
             for error in walk_failures
         )
-        unparsed = [candidate for candidate in jsonl_paths if not _same_file(candidate, path)]
+        # Only this file's sessions are built here, and a session reads the
+        # ambiguity set only for its own raw id, so a candidate can matter
+        # only if its name claims one of those ids (`_ambiguous_transcript_ids`
+        # reads an unparsed file by its stem). Filtering first gives the same
+        # answer for every id this file holds without a `samefile` per file.
+        own_ids = {_strip_source_prefix(event.session_id) for event in events} or {path.stem}
+        unparsed = [
+            candidate
+            for candidate in jsonl_paths
+            if candidate.stem in own_ids and not _same_file(candidate, path)
+        ]
         is_subagent = _is_subagent(path, self._root)
         parsed = [(path, is_subagent, events)]
         ambiguous_ids = _ambiguous_transcript_ids(parsed, unparsed, self._root)
@@ -2549,7 +2562,9 @@ def _within_window(path: Path, window: Window) -> bool:
     return modified >= window.since
 
 
-def _discover_transcripts(root: Path) -> tuple[list[Path], list[OSError]]:
+def _discover_transcripts(
+    root: Path, walk: Callable[..., Iterator[tuple[str, list[str], list[str]]]] = os.walk
+) -> tuple[list[Path], list[OSError]]:
     """Every `*.jsonl` path under `root`, and every subtree scan `glob()`
     would have silently dropped.
 
@@ -2572,6 +2587,6 @@ def _discover_transcripts(root: Path) -> tuple[list[Path], list[OSError]]:
     """
     files: list[Path] = []
     failures: list[OSError] = []
-    for dirpath, _dirnames, filenames in os.walk(root, onerror=failures.append):
+    for dirpath, _dirnames, filenames in walk(root, onerror=failures.append):
         files.extend(Path(dirpath) / name for name in filenames if name.endswith(".jsonl"))
     return sorted(path for path in files if _is_transcript(path, root)), failures
