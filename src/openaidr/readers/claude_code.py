@@ -1434,6 +1434,7 @@ def _tool_calls(
                 canonical_arguments=canonical_arguments(
                     ClaudeCodeReader.agent_kind, name, server, arguments
                 ),
+                result_withheld=withheld,
             )
         )
     return tuple(calls)
