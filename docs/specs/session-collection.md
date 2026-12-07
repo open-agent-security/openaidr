@@ -275,6 +275,7 @@ declaration — naming and representation are implementation choices.
 | Outcome | The abridged result and error text | local-only |
 | Result size | The size of what the agent produced, not of the abridged copy held here | |
 | Truncation marker | Upstream elided part of the result. The marker it leaves carries the count removed, which is what makes the original size exact rather than estimated | |
+| Result withheld | *Proposed.* The reader withholds the result because it cannot place it as this call's own: a reused provider call id, or calls of one shape that hold one identical result (ADR-0001, ADR-0002). The call has no outcome, and its status is `pending` unless the MCP connection log placed one. A call whose result has not come back yet is also `pending` with no outcome, and is not marked. More records do not place a withheld result. Only the Claude Code reader withholds a result. See ADR-0049 | |
 
 **Canonical `edits`.** A `file_edit` call carries `edits`, a list of
 `{path, kind, old_text, new_text}`. There is one entry for each hunk or each
@@ -386,7 +387,7 @@ value or refuses it.
 | `error` | Ran and failed — only where the parser for that kind says so |
 | `rejected` | **The user declined to let it run** |
 | `interrupted` | The user stopped the turn mid-flight |
-| `pending` | Called, not yet resolved |
+| `pending` | Called, not yet resolved, or its result is withheld (see *Result withheld* above) |
 
 **`unknown` is a statement about our evidence, not about the call.** For an agent
 kind whose parser sets no real success signal, a returned call is `unknown` rather

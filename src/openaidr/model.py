@@ -143,6 +143,12 @@ class ToolCall:
     canonical_arguments: dict[str, object] = field(default_factory=dict)
     #: A shell command's own exit status, where the kind records one.
     exit_code: int | None = None
+    #: True where the reader withholds this call's result because it cannot
+    #: place the result as this call's own (ADR-0001, ADR-0002). `result` is
+    #: then None, and `status` is `pending` unless the MCP connection log
+    #: placed the outcome. False for a call whose result has not come back
+    #: yet, which is also `pending` with no result (ADR-0049).
+    result_withheld: bool = False
 
 
 @dataclass(frozen=True)
