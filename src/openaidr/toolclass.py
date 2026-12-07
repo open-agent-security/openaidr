@@ -80,6 +80,12 @@ _CLASS_BY_NAME: dict[str, dict[str, str]] = {
         "TaskOutput": "other",
         "TaskStop": "other",
         "TaskCreate": "other",
+        # The task list's other tools, and the self-paced wakeup: each keeps
+        # state in the agent and reaches nothing else.
+        "TaskUpdate": "other",
+        "TaskList": "other",
+        "TaskGet": "other",
+        "ScheduleWakeup": "other",
         "ToolSearch": "other",
         "EnterPlanMode": "other",
         "SendMessage": "other",
