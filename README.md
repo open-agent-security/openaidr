@@ -123,7 +123,7 @@ That installs an `openaidr` command:
 
 ```console
 $ openaidr --version
-openaidr 0.12.4
+openaidr 0.12.5
 ```
 
 `openaidr sessions` prints what each agent on this machine actually did —
