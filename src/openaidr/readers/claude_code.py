@@ -298,10 +298,33 @@ class _IncrementalProjection:
         self._offset = 0
         self._partial = b""
         self._sessions: dict[str, _ProjectedSession] = {}
+        self._recovery: _Recovery | None = None
+        self._recovered = 0
 
     @property
     def committed_offset(self) -> int:
         return self._offset - len(self._partial)
+
+    def recorded(self, path: Path) -> tuple[_Transcript, str | None]:
+        """The recovery pass over the committed records, continued from where the
+        last call stopped. It starts again from byte zero when the projection
+        does."""
+        limit = self.committed_offset
+        # A fold that stopped inside a read cannot go on, whatever stopped it,
+        # so it is kept again only once a read completes.
+        recovery, offset, self._recovery = self._recovery, self._recovered, None
+        if recovery is None:
+            recovery, offset = _Recovery(), 0
+        try:
+            with path.open("rb") as handle:
+                handle.seek(offset)
+                recovery.read(handle, limit)
+                offset = handle.tell()
+        except (OSError, UnicodeDecodeError):
+            # The cold read reports what this call gets.
+            return _recorded(path, limit=limit)
+        self._recovery, self._recovered = recovery, offset
+        return recovery.transcript(), None
 
     def read(self, path: Path) -> tuple[list[AgentEvent], str | None]:
         try:
@@ -373,6 +396,8 @@ class _IncrementalProjection:
         self._offset = 0
         self._partial = b""
         self._sessions = {}
+        self._recovery = None
+        self._recovered = 0
 
 
 class ClaudeCodeReader:
@@ -621,7 +646,7 @@ class ClaudeCodeReader:
 
         self._transcripts = {}
         self._transcript_failures = []
-        transcript, transcript_failure = _recorded(path, limit=projection.committed_offset)
+        transcript, transcript_failure = projection.recorded(path)
         self._transcripts[path] = transcript
         if transcript_failure is not None:
             self._transcript_failures.append(
@@ -1744,6 +1769,293 @@ class _Transcript:
     inputs: dict[tuple[str, str, int, int], dict[str, object]] = field(default_factory=dict)
 
 
+class _Recovery:
+    """The fold `_recorded` takes over a transcript's records, kept so that an
+    incremental read can go on from where it stopped (ADR-0048).
+
+    Every value here is a function of the records before it in file order.
+    Folding a file in two reads therefore gives what one read of it gives.
+    """
+
+    def __init__(self) -> None:
+        self.cwds: dict[str, str] = {}
+        self.versions: dict[str, str] = {}
+        self.entrypoints: dict[str, str] = {}
+        self.branches: dict[str, str] = {}
+        self.initial_prompts: dict[str, str] = {}
+        self.titles: dict[str, str] = {}
+        self.cwd_at: dict[tuple[str, str, int], str] = {}
+        self.attribution: dict[tuple[str, str, int], tuple[str | None, str | None]] = {}
+        self.context: dict[
+            str, list[tuple[str, str | None, str, tuple[ContextPart, ...], datetime | None]]
+        ] = {}
+        self.compactions: dict[str, list[tuple[str, int | None, int | None, datetime | None]]] = {}
+        self.refusals: dict[str, list[tuple[str | None, str | None, str | None]]] = {}
+        self.generated_titles: dict[str, str] = {}
+        self.responses: dict[str, dict[str, ModelResponse]] = {}
+        self.response_ids: dict[tuple[str, str, int], str] = {}
+        self.permission_modes: dict[tuple[str, str, int], str] = {}
+        self.call_ids: dict[tuple[str, str, int, int], str] = {}
+        self.inputs: dict[tuple[str, str, int, int], dict[str, object]] = {}
+        self.started: dict[tuple[str, str], datetime] = {}
+        self.ended: dict[tuple[str, str], datetime] = {}
+        self.errored: dict[tuple[str, str], bool] = {}
+        #: (session id, provider call id) -> the tool the call named, so a result
+        #: record can be read by its own tool's rules (`_STATED_SUCCESS`).
+        self.tool_names: dict[tuple[str, str], str] = {}
+        self.completed: set[tuple[str, str]] = set()
+        self.denials: dict[tuple[str, str], str] = {}
+        self.results: dict[tuple[str, str], str] = {}
+        self.record_times: dict[tuple[str, str, int], datetime] = {}
+        self.first_record: dict[str, datetime] = {}
+        self.last_record: dict[str, datetime] = {}
+        self.modes: dict[str, str] = {}
+        #: (session id, uuid) -> how many records with that uuid have been seen so
+        #: far *in that session*. A resumed session can re-emit a record under the
+        #: same uuid, and this is what keeps the re-emitted record's own data from
+        #: overwriting the original's at the same key (ADR-0001).
+        #:
+        #: Session-keyed, not just uuid-keyed: one file can hold more than one
+        #: session (a resume mints a new session id but keeps writing to the same
+        #: file), and a record's uuid is only promised unique within the session
+        #: that wrote it. Counting occurrences per uuid across the whole file would
+        #: let a second session's record land at whatever occurrence number the
+        #: *file-wide* count of that uuid happened to reach -- not the occurrence
+        #: number its own session would compute independently when normalising
+        #: that session's turns -- and read a stranger session's call id, result,
+        #: permission mode, working directory and attribution instead of its own.
+        self.uuid_occurrences: dict[tuple[str, str], int] = {}
+
+    def read(self, handle: io.BufferedIOBase, limit: int | None) -> None:
+        """Fold the records from the handle's position up to `limit`. A line
+        that will not decode raises `UnicodeDecodeError`, and a failed read
+        raises `OSError`."""
+        # Local names, not attribute reads: this loop runs once for each
+        # record, and a cold read folds every record of the file.
+        cwds = self.cwds
+        versions = self.versions
+        entrypoints = self.entrypoints
+        branches = self.branches
+        initial_prompts = self.initial_prompts
+        titles = self.titles
+        cwd_at = self.cwd_at
+        attribution = self.attribution
+        context = self.context
+        compactions = self.compactions
+        refusals = self.refusals
+        generated_titles = self.generated_titles
+        responses = self.responses
+        response_ids = self.response_ids
+        permission_modes = self.permission_modes
+        call_ids = self.call_ids
+        inputs = self.inputs
+        started = self.started
+        ended = self.ended
+        errored = self.errored
+        tool_names = self.tool_names
+        completed = self.completed
+        denials = self.denials
+        results = self.results
+        record_times = self.record_times
+        first_record = self.first_record
+        last_record = self.last_record
+        modes = self.modes
+        uuid_occurrences = self.uuid_occurrences
+        while True:
+            remaining = None if limit is None else limit - handle.tell()
+            if remaining is not None and remaining <= 0:
+                break
+            raw_line = handle.readline() if remaining is None else handle.readline(remaining)
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8").strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(record, dict):
+                continue
+
+            recorded_id = record.get("sessionId")
+            session_id = recorded_id if isinstance(recorded_id, str) and recorded_id else None
+            if session_id is not None:
+                for key, store in (
+                    ("cwd", cwds),
+                    ("version", versions),
+                    ("entrypoint", entrypoints),
+                    ("gitBranch", branches),
+                ):
+                    value = record.get(key)
+                    if isinstance(value, str) and value:
+                        store.setdefault(session_id, value)
+                _recover_session_scoped(
+                    record,
+                    session_id,
+                    initial_prompts,
+                    titles,
+                    context,
+                    compactions,
+                    refusals,
+                    generated_titles,
+                )
+                response = _model_response(record)
+                if response is not None:
+                    # Assigned, not `setdefault`: the latest record states
+                    # the response, and replacing a key keeps its place.
+                    responses.setdefault(session_id, {})[response.response_id] = response
+
+            declared = record.get("permissionMode")
+            if session_id is not None and isinstance(declared, str) and declared:
+                modes[session_id] = declared
+            mode = modes.get(session_id) if session_id is not None else None
+            # Parsed here rather than below the block that follows, because
+            # the record's own time is now one of the values keyed on
+            # `(session, uuid, occurrence)` inside it.
+            timestamp = _timestamp(record.get("timestamp"))
+            # Folded over *every* record, not only the ones that project to
+            # a turn: a `system` boundary or a tool result is still activity
+            # in this session, and the oldest of them is when the session
+            # started whether or not a turn was built for it. Guarded on
+            # `session_id is not None` rather than the `sid` fallback below
+            # -- an empty-string session is not a session, and a fold under
+            # it would be a clock for nothing.
+            #
+            # Both ends are folded per session id, not per file: one file
+            # holds every session a resume minted, and a file-wide fold
+            # would hand the oldest session's start and the newest one's
+            # activity to all of them alike.
+            if session_id is not None and timestamp is not None:
+                opened_at = first_record.get(session_id)
+                if opened_at is None or timestamp < opened_at:
+                    first_record[session_id] = timestamp
+                seen_at = last_record.get(session_id)
+                if seen_at is None or timestamp > seen_at:
+                    last_record[session_id] = timestamp
+            # A uuid is only promised unique within the session that wrote
+            # it, and one file can hold more than one session -- so the
+            # session id joins the uuid in every key below, not just in
+            # `uuid_occurrences` itself.
+            sid = session_id or ""
+            uuid = record.get("uuid")
+            # Counted over exactly the records upstream turns into a
+            # `ChatMessage`, because that is the population `_turns` counts
+            # *its* occurrence over -- it walks `event.chat_history`, which
+            # upstream builds from a strict subset of the file. Counting
+            # every record here instead would let a record upstream drops
+            # (a `system` boundary, an `attachment`, a `user` record
+            # carrying a tool result) take an occurrence number no turn
+            # will ever ask for, and shift every later record with the same
+            # uuid one place past the key its own turn looks under
+            # (ADR-0001).
+            key_uuid = (
+                uuid if isinstance(uuid, str) and uuid and _projects_to_message(record) else None
+            )
+            occurrence = 0
+            if key_uuid is not None:
+                occurrence = uuid_occurrences.get((sid, key_uuid), 0)
+                uuid_occurrences[(sid, key_uuid)] = occurrence + 1
+                if mode is not None:
+                    permission_modes[(sid, key_uuid, occurrence)] = mode
+                if timestamp is not None:
+                    record_times[(sid, key_uuid, occurrence)] = timestamp
+                response_id = _response_id(record)
+                if response_id is not None:
+                    response_ids[(sid, key_uuid, occurrence)] = response_id
+                where = record.get("cwd")
+                if isinstance(where, str) and where:
+                    cwd_at[(sid, key_uuid, occurrence)] = where
+                skill, plugin = (
+                    record.get("attributionSkill"),
+                    record.get("attributionPlugin"),
+                )
+                if isinstance(skill, str) or isinstance(plugin, str):
+                    attribution[(sid, key_uuid, occurrence)] = (
+                        skill if isinstance(skill, str) else None,
+                        plugin if isinstance(plugin, str) else None,
+                    )
+
+            denial = record.get("toolDenialKind")
+            message = record.get("message")
+            blocks = message.get("content") if isinstance(message, dict) else None
+            # `toolUseResult` sits on the record, not the block, so it is
+            # read only where the record holds a single result for it to
+            # describe; with two, which one it describes is not recorded.
+            stated = record.get("toolUseResult")
+            single = (
+                isinstance(blocks, list)
+                and sum(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks) == 1
+            )
+            position = 0
+            for block in blocks if isinstance(blocks, list) else []:
+                if not isinstance(block, dict):
+                    continue
+                kind = block.get("type")
+                identifier = block.get("id") if kind == "tool_use" else block.get("tool_use_id")
+                if not isinstance(identifier, str) or not identifier:
+                    continue
+                if kind == "tool_use":
+                    if key_uuid is not None:
+                        call_ids[(sid, key_uuid, occurrence, position)] = identifier
+                        given = block.get("input")
+                        if isinstance(given, dict):
+                            inputs[(sid, key_uuid, occurrence, position)] = given
+                    position += 1
+                    if timestamp is not None:
+                        started[(sid, identifier)] = timestamp
+                    name = block.get("name")
+                    if isinstance(name, str):
+                        tool_names[(sid, identifier)] = name
+                elif kind == "tool_result":
+                    if timestamp is not None:
+                        ended[(sid, identifier)] = timestamp
+                    if isinstance(block.get("is_error"), bool):
+                        errored[(sid, identifier)] = block["is_error"]
+                    elif single and isinstance(stated, dict):
+                        field_name = _STATED_SUCCESS.get(tool_names.get((sid, identifier), ""))
+                        if field_name is not None and field_name in stated:
+                            completed.add((sid, identifier))
+                    if isinstance(denial, str) and denial in _DENIAL_KINDS:
+                        denials[(sid, identifier)] = denial
+                    body = block.get("content")
+                    text = body if isinstance(body, str) else json.dumps(body, default=str)
+                    if text:
+                        results[(sid, identifier)] = text
+
+    def transcript(self) -> _Transcript:
+        """What the fold holds now, in containers of its own: the fold goes on
+        changing its own, and a session built from it must not change after."""
+        return _Transcript(
+            cwds=dict(self.cwds),
+            versions=dict(self.versions),
+            entrypoints=dict(self.entrypoints),
+            branches=dict(self.branches),
+            initial_prompts=dict(self.initial_prompts),
+            titles=dict(self.titles),
+            cwd_at=dict(self.cwd_at),
+            attribution=dict(self.attribution),
+            context={sid: list(parts) for sid, parts in self.context.items()},
+            compactions={sid: list(parts) for sid, parts in self.compactions.items()},
+            refusals={sid: list(parts) for sid, parts in self.refusals.items()},
+            permission_modes=dict(self.permission_modes),
+            call_ids=dict(self.call_ids),
+            started=dict(self.started),
+            ended=dict(self.ended),
+            errored=dict(self.errored),
+            denials=dict(self.denials),
+            results=dict(self.results),
+            record_times=dict(self.record_times),
+            first_record=dict(self.first_record),
+            last_record=dict(self.last_record),
+            responses={sid: dict(by_id) for sid, by_id in self.responses.items()},
+            response_ids=dict(self.response_ids),
+            generated_titles=dict(self.generated_titles),
+            completed=set(self.completed),
+            inputs=dict(self.inputs),
+        )
+
+
 def _recorded(path: Path, *, limit: int | None = None) -> tuple[_Transcript, str | None]:
     """Read one transcript once, for everything upstream drops, and say whether
     the read itself failed.
@@ -1767,220 +2079,10 @@ def _recorded(path: Path, *, limit: int | None = None) -> tuple[_Transcript, str
     next declaration in that same session, and one file can hold more than one —
     while every other value is taken from the record that states it.
     """
-    cwds: dict[str, str] = {}
-    versions: dict[str, str] = {}
-    entrypoints: dict[str, str] = {}
-    branches: dict[str, str] = {}
-    initial_prompts: dict[str, str] = {}
-    titles: dict[str, str] = {}
-    cwd_at: dict[tuple[str, str, int], str] = {}
-    attribution: dict[tuple[str, str, int], tuple[str | None, str | None]] = {}
-    context: dict[
-        str, list[tuple[str, str | None, str, tuple[ContextPart, ...], datetime | None]]
-    ] = {}
-    compactions: dict[str, list[tuple[str, int | None, int | None, datetime | None]]] = {}
-    refusals: dict[str, list[tuple[str | None, str | None, str | None]]] = {}
-    generated_titles: dict[str, str] = {}
-    responses: dict[str, dict[str, ModelResponse]] = {}
-    response_ids: dict[tuple[str, str, int], str] = {}
-    permission_modes: dict[tuple[str, str, int], str] = {}
-    call_ids: dict[tuple[str, str, int, int], str] = {}
-    inputs: dict[tuple[str, str, int, int], dict[str, object]] = {}
-    started: dict[tuple[str, str], datetime] = {}
-    ended: dict[tuple[str, str], datetime] = {}
-    errored: dict[tuple[str, str], bool] = {}
-    #: (session id, provider call id) -> the tool the call named, so a result
-    #: record can be read by its own tool's rules (`_STATED_SUCCESS`).
-    tool_names: dict[tuple[str, str], str] = {}
-    completed: set[tuple[str, str]] = set()
-    denials: dict[tuple[str, str], str] = {}
-    results: dict[tuple[str, str], str] = {}
-    record_times: dict[tuple[str, str, int], datetime] = {}
-    first_record: dict[str, datetime] = {}
-    last_record: dict[str, datetime] = {}
-    modes: dict[str, str] = {}
-    #: (session id, uuid) -> how many records with that uuid have been seen so
-    #: far *in that session*. A resumed session can re-emit a record under the
-    #: same uuid, and this is what keeps the re-emitted record's own data from
-    #: overwriting the original's at the same key (ADR-0001).
-    #:
-    #: Session-keyed, not just uuid-keyed: one file can hold more than one
-    #: session (a resume mints a new session id but keeps writing to the same
-    #: file), and a record's uuid is only promised unique within the session
-    #: that wrote it. Counting occurrences per uuid across the whole file would
-    #: let a second session's record land at whatever occurrence number the
-    #: *file-wide* count of that uuid happened to reach -- not the occurrence
-    #: number its own session would compute independently when normalising
-    #: that session's turns -- and read a stranger session's call id, result,
-    #: permission mode, working directory and attribution instead of its own.
-    uuid_occurrences: dict[tuple[str, str], int] = {}
-
+    recovery = _Recovery()
     try:
         with path.open("rb") as handle:
-            while True:
-                remaining = None if limit is None else limit - handle.tell()
-                if remaining is not None and remaining <= 0:
-                    break
-                raw_line = handle.readline() if remaining is None else handle.readline(remaining)
-                if not raw_line:
-                    break
-                line = raw_line.decode("utf-8").strip()
-                if not line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(record, dict):
-                    continue
-
-                recorded_id = record.get("sessionId")
-                session_id = recorded_id if isinstance(recorded_id, str) and recorded_id else None
-                if session_id is not None:
-                    for key, store in (
-                        ("cwd", cwds),
-                        ("version", versions),
-                        ("entrypoint", entrypoints),
-                        ("gitBranch", branches),
-                    ):
-                        value = record.get(key)
-                        if isinstance(value, str) and value:
-                            store.setdefault(session_id, value)
-                    _recover_session_scoped(
-                        record,
-                        session_id,
-                        initial_prompts,
-                        titles,
-                        context,
-                        compactions,
-                        refusals,
-                        generated_titles,
-                    )
-                    response = _model_response(record)
-                    if response is not None:
-                        # Assigned, not `setdefault`: the latest record states
-                        # the response, and replacing a key keeps its place.
-                        responses.setdefault(session_id, {})[response.response_id] = response
-
-                declared = record.get("permissionMode")
-                if session_id is not None and isinstance(declared, str) and declared:
-                    modes[session_id] = declared
-                mode = modes.get(session_id) if session_id is not None else None
-                # Parsed here rather than below the block that follows, because
-                # the record's own time is now one of the values keyed on
-                # `(session, uuid, occurrence)` inside it.
-                timestamp = _timestamp(record.get("timestamp"))
-                # Folded over *every* record, not only the ones that project to
-                # a turn: a `system` boundary or a tool result is still activity
-                # in this session, and the oldest of them is when the session
-                # started whether or not a turn was built for it. Guarded on
-                # `session_id is not None` rather than the `sid` fallback below
-                # -- an empty-string session is not a session, and a fold under
-                # it would be a clock for nothing.
-                #
-                # Both ends are folded per session id, not per file: one file
-                # holds every session a resume minted, and a file-wide fold
-                # would hand the oldest session's start and the newest one's
-                # activity to all of them alike.
-                if session_id is not None and timestamp is not None:
-                    opened_at = first_record.get(session_id)
-                    if opened_at is None or timestamp < opened_at:
-                        first_record[session_id] = timestamp
-                    seen_at = last_record.get(session_id)
-                    if seen_at is None or timestamp > seen_at:
-                        last_record[session_id] = timestamp
-                # A uuid is only promised unique within the session that wrote
-                # it, and one file can hold more than one session -- so the
-                # session id joins the uuid in every key below, not just in
-                # `uuid_occurrences` itself.
-                sid = session_id or ""
-                uuid = record.get("uuid")
-                # Counted over exactly the records upstream turns into a
-                # `ChatMessage`, because that is the population `_turns` counts
-                # *its* occurrence over -- it walks `event.chat_history`, which
-                # upstream builds from a strict subset of the file. Counting
-                # every record here instead would let a record upstream drops
-                # (a `system` boundary, an `attachment`, a `user` record
-                # carrying a tool result) take an occurrence number no turn
-                # will ever ask for, and shift every later record with the same
-                # uuid one place past the key its own turn looks under
-                # (ADR-0001).
-                key_uuid = (
-                    uuid
-                    if isinstance(uuid, str) and uuid and _projects_to_message(record)
-                    else None
-                )
-                occurrence = 0
-                if key_uuid is not None:
-                    occurrence = uuid_occurrences.get((sid, key_uuid), 0)
-                    uuid_occurrences[(sid, key_uuid)] = occurrence + 1
-                    if mode is not None:
-                        permission_modes[(sid, key_uuid, occurrence)] = mode
-                    if timestamp is not None:
-                        record_times[(sid, key_uuid, occurrence)] = timestamp
-                    response_id = _response_id(record)
-                    if response_id is not None:
-                        response_ids[(sid, key_uuid, occurrence)] = response_id
-                    where = record.get("cwd")
-                    if isinstance(where, str) and where:
-                        cwd_at[(sid, key_uuid, occurrence)] = where
-                    skill, plugin = (
-                        record.get("attributionSkill"),
-                        record.get("attributionPlugin"),
-                    )
-                    if isinstance(skill, str) or isinstance(plugin, str):
-                        attribution[(sid, key_uuid, occurrence)] = (
-                            skill if isinstance(skill, str) else None,
-                            plugin if isinstance(plugin, str) else None,
-                        )
-
-                denial = record.get("toolDenialKind")
-                message = record.get("message")
-                blocks = message.get("content") if isinstance(message, dict) else None
-                # `toolUseResult` sits on the record, not the block, so it is
-                # read only where the record holds a single result for it to
-                # describe; with two, which one it describes is not recorded.
-                stated = record.get("toolUseResult")
-                single = (
-                    isinstance(blocks, list)
-                    and sum(isinstance(b, dict) and b.get("type") == "tool_result" for b in blocks)
-                    == 1
-                )
-                position = 0
-                for block in blocks if isinstance(blocks, list) else []:
-                    if not isinstance(block, dict):
-                        continue
-                    kind = block.get("type")
-                    identifier = block.get("id") if kind == "tool_use" else block.get("tool_use_id")
-                    if not isinstance(identifier, str) or not identifier:
-                        continue
-                    if kind == "tool_use":
-                        if key_uuid is not None:
-                            call_ids[(sid, key_uuid, occurrence, position)] = identifier
-                            given = block.get("input")
-                            if isinstance(given, dict):
-                                inputs[(sid, key_uuid, occurrence, position)] = given
-                        position += 1
-                        if timestamp is not None:
-                            started[(sid, identifier)] = timestamp
-                        name = block.get("name")
-                        if isinstance(name, str):
-                            tool_names[(sid, identifier)] = name
-                    elif kind == "tool_result":
-                        if timestamp is not None:
-                            ended[(sid, identifier)] = timestamp
-                        if isinstance(block.get("is_error"), bool):
-                            errored[(sid, identifier)] = block["is_error"]
-                        elif single and isinstance(stated, dict):
-                            field_name = _STATED_SUCCESS.get(tool_names.get((sid, identifier), ""))
-                            if field_name is not None and field_name in stated:
-                                completed.add((sid, identifier))
-                        if isinstance(denial, str) and denial in _DENIAL_KINDS:
-                            denials[(sid, identifier)] = denial
-                        body = block.get("content")
-                        text = body if isinstance(body, str) else json.dumps(body, default=str)
-                        if text:
-                            results[(sid, identifier)] = text
+            recovery.read(handle, limit)
     except (OSError, UnicodeDecodeError) as error:
         # `UnicodeDecodeError` is a `ValueError`, not an `OSError`, so it
         # escaped this guard entirely and took the whole kind down with it --
@@ -1998,43 +2100,15 @@ def _recorded(path: Path, *, limit: int | None = None) -> tuple[_Transcript, str
         # decode, indistinguishable from a genuine lower bound. ADR-0010
         # promises a failed second read yields no time, not a truncated one;
         # the same holds for a response, its turn link, and a generated title.
-        record_times.clear()
-        first_record.clear()
-        last_record.clear()
-        responses.clear()
-        response_ids.clear()
-        generated_titles.clear()
+        recovery.record_times.clear()
+        recovery.first_record.clear()
+        recovery.last_record.clear()
+        recovery.responses.clear()
+        recovery.response_ids.clear()
+        recovery.generated_titles.clear()
     else:
         failure = None
-
-    return _Transcript(
-        cwds=cwds,
-        versions=versions,
-        entrypoints=entrypoints,
-        branches=branches,
-        initial_prompts=initial_prompts,
-        titles=titles,
-        cwd_at=cwd_at,
-        attribution=attribution,
-        context=context,
-        compactions=compactions,
-        refusals=refusals,
-        permission_modes=permission_modes,
-        call_ids=call_ids,
-        started=started,
-        ended=ended,
-        errored=errored,
-        denials=denials,
-        results=results,
-        record_times=record_times,
-        first_record=first_record,
-        last_record=last_record,
-        responses=responses,
-        response_ids=response_ids,
-        generated_titles=generated_titles,
-        completed=completed,
-        inputs=inputs,
-    ), failure
+    return recovery.transcript(), failure
 
 
 def _projects_to_message(record: dict[str, object]) -> bool:

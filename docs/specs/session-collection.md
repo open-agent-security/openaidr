@@ -428,7 +428,7 @@ the same per-kind rules as tool naming.
 |---|---|
 | **In process, never through a file** | A serialize-and-reparse round trip adds latency to the path that most needs speed, and would write transcript content to disk that nothing else in this design does |
 | **Cold start: one full pass** | Held as a session map keyed by session identity |
-| **Steady state: one named file** | A long-lived `IncrementalCollector` retains an in-memory byte cursor and projection for each path a consumer reports as changed |
+| **Steady state: one named file** | A long-lived `IncrementalCollector` retains an in-memory byte cursor, projection and recovery fold for each path a consumer reports as changed |
 | **Where to look: each reader's locations** | `IncrementalCollector.locations()` names, per kind, the directories its session files live under; a consumer watches them and reports each changed file, and a file the kind does not read is ignored. OpenAIDR watches nothing itself (ADR-0023) |
 | **Commit at newline boundaries** | A trailing partial JSON record is held until its terminating newline; truncation or inode replacement resets that file to a cold read |
 
@@ -442,10 +442,22 @@ It retains the projected state and returns the current full session, while the
 ordinary collector remains the cold recovery path. ADR-0011 records the
 boundary and its compatibility cost.
 
+**The recovery pass continues too.** The reader also reads each transcript for
+the values that upstream drops, such as call ids, results, times, permission
+modes and responses. An incremental read keeps that fold beside its projection,
+with a byte offset of its own. Each call folds only the committed records after
+that offset, and returns a copy of the fold. The fold starts again from byte
+zero when the projection does. The reader keeps a fold only after a read of it
+completes. When a read of the fold fails, the call reports a cold read of the
+committed records, and the next call starts the fold again. ADR-0048 records
+the decision.
+
 Claude Code retains the most recently used projections for at most 128 files
 and 64 MiB of source bytes in total, including incomplete trailing records.
 Source bytes approximate retained state; this is not a limit on Python heap or
-on the full model returned to the caller. The file just read is never evicted
+on the full model returned to the caller. A retained file also holds its
+recovery fold. On two real transcripts, the fold used about 0.65 bytes of heap
+for each source byte. The file just read is never evicted
 by this budget, so an active transcript larger than 64 MiB on its own still
 stays cached rather than being reprojected from byte zero on every call; only
 other, less-recently-used files are evicted to make room for it. An evicted
