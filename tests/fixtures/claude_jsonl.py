@@ -26,6 +26,17 @@ def user_text(session_id: str, uuid: str, timestamp: str, text: str, **extra: An
     }
 
 
+def user_blocks(
+    session_id: str, uuid: str, timestamp: str, blocks: list[dict], **extra: Any
+) -> dict:
+    """A prompt written as a list of content blocks, as Claude Code writes one
+    that a client sends through its SDK, such as the Claude desktop app."""
+    return {
+        **user_text(session_id, uuid, timestamp, "", **extra),
+        "message": {"role": "user", "content": blocks},
+    }
+
+
 def assistant_tool_use(
     session_id: str,
     uuid: str,
