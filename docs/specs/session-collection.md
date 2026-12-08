@@ -168,7 +168,8 @@ package sees an event. Measured across 60 recent transcripts — 4,159 tool call
 | ~~**What an MCP call did, and over what**~~ — *closed* | The transcript records that an MCP tool was called and, measured on a real corpus, nothing about how it ended: **129 of 130 MCP calls read `unknown`** despite every one having returned, so a successful MCP call could not be told from a failed one. It never records the transport, which is the only thing about an MCP call that can be *observed* rather than taken from the server's own schema | The per-server connection logs Claude Code writes beside its cache. **130 of 130 calls joined**; status, transport and duration recovered, plus each server's advertised identity and why a connection failed. Best-effort: an undocumented path, so every way it falls short is a state on the session (`mcp_log_state`), never a silent absence |
 | **A subagent marker** | Delegated work is distinguished here by file path alone, which is sufficient and already correct | `isSidechain`. **Not taken**: the file path already identifies a subagent transcript unambiguously, and a second source for one fact is a disagreement waiting to happen |
 | ~~**`project_path`**~~ — *closed* | The field exists in the shared schema and was simply left empty: upstream fixes it from whichever record first bore the session's id, and a transcript opening with a `queue-operation` carries none. 44 of 333 sessions lost a directory their later records stated — one of them 93 times | `cwd`, on every substantive record. **Recovered here; 44 sessions with no directory became 0** |
-| **A record's identity through projection** | Upstream builds `chat_history` from a strict subset of the file — a `system` boundary, an `attachment` and a `user` record carrying a tool result are all dropped — and carries nothing that says which records survived. Occurrence is a *position in a sequence*, so a recovery pass counting over every record and a turn counting over `chat_history` disagree the moment a uuid repeats, and the turn reads a key holding another record's call id, result, permission mode, directory and attribution | Nothing: the file cannot answer it, only upstream can. **Carried, not closed.** `_projects_to_message` restates upstream's own filter so both sides count the same population (ADR-0004). It is the one place this reader depends on upstream's *filtering* rather than its output, and an upstream change to it desynchronises the counters silently — a parser that carried the raw record identity through projection would let the restatement go |
+| ~~**A prompt written as text blocks**~~ — *closed* | Upstream keeps a `user` record's text only when it is a string. A client that sends a prompt through the SDK writes it as a list of content blocks, and the Claude desktop app's Code tab does this. Each such prompt was dropped, so a session held the agent's replies and none of the person's prompts | The record's own `text` blocks. **Read here**, by the rule in [A prompt written as text blocks](#a-prompt-written-as-text-blocks) |
+| **A record's identity through projection** | Upstream builds `chat_history` from a strict subset of the file — a `system` boundary, an `attachment` and a `user` record carrying a tool result are all dropped — and carries nothing that says which records survived. Occurrence is a *position in a sequence*, so a recovery pass counting over every record and a turn counting over `chat_history` disagree the moment a uuid repeats, and the turn reads a key holding another record's call id, result, permission mode, directory and attribution | Nothing: the file cannot answer it, only upstream can. **Carried, not closed.** `_projects_to_message` restates upstream's own filter so both sides count the same population (ADR-0004). The reader also reads a prompt written as text blocks, which upstream drops. The parser and `_projects_to_message` get a `user` record's text from one function, `_prompt_text`, so they count the same records. It is the one place this reader depends on upstream's *filtering* rather than its output, and an upstream change to it desynchronises the counters silently — a parser that carried the raw record identity through projection would let the restatement go |
 
 `project_path` is reread from the transcript when upstream leaves it empty: one
 key, keyed by session id so a file holding two sessions cannot lend one's
@@ -214,6 +215,26 @@ the fallback, and upstream's marker stays in each value it cut.
 it judges trivial — a single message of
 five characters or fewer that calls no tool is never returned, so its absence is
 upstream's judgement rather than this package's account of the machine.
+
+### A prompt written as text blocks
+
+Claude Code writes a prompt typed in its terminal as a string. A client that
+sends a prompt through the SDK writes it as a list of content blocks. The
+Claude desktop app's Code tab does this. A session from the app's third-party
+mode has the entrypoint `claude-desktop-3p`. Upstream keeps a `user` record's
+text only when it is a string, so the reader reads the list itself.
+
+The turn text is the record's `text` blocks, joined by a newline. A block that
+holds only `<system-reminder>` envelopes is not in the text. The client writes
+that block before the person's text, and the record keeps it apart. The
+reader does not carry that block as a context item. A block that mixes an
+envelope with other text stays whole. Other blocks, for example an image, add
+no text.
+
+A list that holds a tool result is not a prompt. A record with no text left is
+not a turn. The rule does not ask who wrote the record, as the rule for a
+string does not. So a marker that the client writes as a text block, such as
+`[Request interrupted by user]`, is a user turn.
 
 ## Principles
 

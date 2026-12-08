@@ -38,6 +38,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from adr_sensor.parsers.claude_parser import ClaudeParser
 from adr_sensor.schemas.agent_event_schema import AgentEvent, ChatMessage, ToolUsage
@@ -161,6 +162,26 @@ _DENIAL_KINDS = {
     "automode-blocked": "an automated classifier blocked the call",
     "permission-rule": "a configured permission rule blocked the call",
 }
+
+
+class _Parser(ClaudeParser):
+    """Upstream's parser, which also reads a prompt written as a list of blocks.
+
+    Upstream keeps a `user` record's text only when its content is a string,
+    which is how Claude Code writes a prompt typed in its terminal. A prompt
+    sent through its SDK, as the Claude desktop app sends one, is written as
+    a list of `text` blocks, and upstream projects it to no turn at all.
+
+    Both reads of a transcript extract each record here: upstream's own
+    `parse_jsonl_file`, and `_ProjectedSession.apply`. `_projects_to_message`
+    reads the same `_prompt_text`, so both counts of occurrence agree.
+    """
+
+    def _extract_message_data(self, obj: dict[str, Any]) -> dict[str, Any] | None:
+        extracted = super()._extract_message_data(obj)
+        if extracted and extracted["type"] == "user" and not extracted.get("tool_results"):
+            extracted["content"] = _prompt_text(obj["message"].get("content", ""))
+        return extracted
 
 
 @dataclass
@@ -407,7 +428,7 @@ class ClaudeCodeReader:
 
     def __init__(self, root: Path | None = None, mcp_logs: MCPLogIndex | None = None) -> None:
         self._root = root if root is not None else DEFAULT_ROOT
-        self._parser = ClaudeParser()
+        self._parser = _Parser()
         #: transcript path -> everything that file records and upstream drops.
         #: One read per file per `collect()` pass, however many sessions or
         #: fields ask for it; `collect()` clears this before each pass so a
@@ -2115,7 +2136,7 @@ def _recorded(path: Path, *, limit: int | None = None) -> tuple[_Transcript, str
 def _projects_to_message(record: dict[str, object]) -> bool:
     """Whether upstream would turn this record into a `ChatMessage`.
 
-    A deliberate restatement of `ClaudeParser._extract_message_data` and
+    A deliberate restatement of `_Parser._extract_message_data` and upstream's
     `_create_entry_from_extracted_session`, and the one place this reader
     depends on upstream's *filtering* rather than on its output. It is needed
     because occurrence is a position within a sequence, and the two sides of
@@ -2130,6 +2151,8 @@ def _projects_to_message(record: dict[str, object]) -> bool:
     carries no `message`; it is a `user` record whose content is a tool result,
     which upstream folds into the call that issued it instead of emitting a
     turn for; or it is left with neither text nor a tool call once projected.
+    A `user` record's text is `_prompt_text`, the same function the parser
+    reads, so the two cannot disagree on a prompt written as blocks.
 
     Restating a dependency's internals is a cost, and it is the smaller one:
     the alternative is a silent misjoin that only appears when a uuid repeats,
@@ -2146,11 +2169,7 @@ def _projects_to_message(record: dict[str, object]) -> bool:
         return False
     content = message.get("content", "")
     if kind == "user":
-        if isinstance(content, list) and any(
-            isinstance(item, dict) and item.get("type") == "tool_result" for item in content
-        ):
-            return False
-        return isinstance(content, str) and bool(content)
+        return bool(_prompt_text(content))
     if not isinstance(content, list):
         return False
     return any(
@@ -2158,6 +2177,41 @@ def _projects_to_message(record: dict[str, object]) -> bool:
         for item in content
         if isinstance(item, dict)
     )
+
+
+#: The client's own reminder envelope. A client that sends a prompt through
+#: the SDK, as the Claude desktop app does, writes one as a text block of its
+#: own before the person's text.
+_REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
+
+
+def _prompt_text(content: object) -> str:
+    """The text of a `user` record's prompt, or "" where it holds none.
+
+    A string is the prompt as written. A list holding a tool result is no
+    prompt: upstream folds it into the call that issued it. Any other list is
+    its `text` blocks, joined by a newline, less each block that holds only
+    reminder envelopes. Such a block is the client's, not the person's, and
+    the record itself sets it apart. A block that mixes the two is kept whole.
+    """
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    texts: list[str] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "tool_result":
+            return ""
+        text = block.get("text")
+        if (
+            block.get("type") == "text"
+            and isinstance(text, str)
+            and _REMINDER.sub("", text).strip()
+        ):
+            texts.append(text)
+    return "\n".join(texts)
 
 
 #: Attachment types that carry *material* into the conversation, mapped to the
