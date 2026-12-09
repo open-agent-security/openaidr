@@ -63,11 +63,12 @@ the sessions, whatever the environment says.
 
 ### The file
 
-The first line is the header:
+The header is the first record that is not a blank line:
 `{"type":"session","version":3,"id":"<uuid>","timestamp":"<iso>","cwd":"<dir>"}`.
-The reader reads only version 3. It reports any other version as a failure and
-does not read the file. Every later line is an entry with an 8-hex `id`, a
-`parentId` and an ISO `timestamp`.
+A blank line anywhere in the file is skipped.
+The reader reads only version 3.
+It reports any other version as a failure and does not read the file.
+Every other line is an entry with an 8-hex `id`, a `parentId` and an ISO `timestamp`.
 
 | Entry `type` | What the reader does |
 |---|---|
