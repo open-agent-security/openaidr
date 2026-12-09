@@ -3,9 +3,10 @@
 
 Pi writes one file per session under `<session dir>/--<cwd>--/`. The session
 dir is `PI_CODING_AGENT_SESSION_DIR`, else `<agent dir>/sessions`, where the
-agent dir is `PI_CODING_AGENT_DIR`, else `~/.pi/agent`. The first line is a
-`session` header; every later line is an entry with an 8-hex `id` and a
-`parentId`, forming a tree. See `docs/specs/pi.md`.
+agent dir is `PI_CODING_AGENT_DIR`, else `~/.pi/agent`. The header is the
+first record that is not a blank line. A blank line is skipped. Every other
+line is an entry with an 8-hex `id` and a `parentId`, forming a tree. See
+`docs/specs/pi.md`.
 
 Every `message` entry in the file is read, on every branch: a tool call on a
 branch the person later left still ran (ADR-0043). An entry's own `id` is its
