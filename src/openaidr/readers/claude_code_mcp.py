@@ -488,8 +488,10 @@ class _IncrementalMCPLogReader:
     def read(self) -> MCPLogIndex:
         discovered = _discover_mcp_logs(self._roots, self._walk.walk, self._memos)
         if isinstance(discovered, MCPLogIndex):
+            # No root was walked, so nothing prunes listings from the last one.
             self._files.clear()
             self._memos.clear()
+            self._walk.clear()
             self._last = None
             return discovered
         results: dict[Path, list[str] | OSError | UnicodeDecodeError] = {}
