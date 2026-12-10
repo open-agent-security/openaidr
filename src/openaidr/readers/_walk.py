@@ -52,6 +52,14 @@ class CachedWalk:
         self._listings: dict[str, _Listing] = {}
         self._settle_ns = settle_ns
 
+    def clear(self) -> None:
+        """Drop every retained listing.
+
+        A finished walk prunes directories under the top it was given. A top
+        that is not walked again, because it is gone, never gets that prune.
+        """
+        self._listings.clear()
+
     def walk(
         self,
         top: os.PathLike[str] | str,

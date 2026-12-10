@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from unittest.mock import patch
 
@@ -425,6 +426,26 @@ def test_an_mcp_cache_change_rebuilds_the_index(tmp_path: Path) -> None:
     assert "files" in added.by_session[("-work-project", "s1")].connections
     assert removed is not added
     assert "files" not in removed.by_session[("-work-project", "s1")].connections
+
+
+def test_a_removed_mcp_cache_drops_its_directory_listings(tmp_path: Path) -> None:
+    """No cache root is not walked, so the listing cache is not pruned by a
+    walk. It has to be dropped with the file cursors, or it keeps every
+    directory the last walk listed."""
+    from openaidr.readers.claude_code_mcp import _IncrementalMCPLogReader
+
+    cache = tmp_path / "cache"
+    log.write_server_log(cache, "books", [log.calling("s1", "search")])
+    reader = _IncrementalMCPLogReader(roots=(cache,))
+    reader.read()
+    assert reader._walk._listings
+
+    shutil.rmtree(cache)
+    missing = reader.read()
+
+    assert missing.root_found is False
+    assert reader._walk._listings == {}
+    assert reader._files == {}
 
 
 def test_a_partial_mcp_record_alone_does_not_rebuild_the_index(tmp_path: Path) -> None:
