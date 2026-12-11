@@ -486,7 +486,16 @@ class _IncrementalMCPLogReader:
         self._last: tuple[object, MCPLogIndex] | None = None
 
     def read(self) -> MCPLogIndex:
-        discovered = _discover_mcp_logs(self._roots, self._walk.walk, self._memos)
+        walked: list[str] = []
+
+        def walk(
+            top: os.PathLike[str] | str,
+            onerror: Callable[[OSError], object] | None = None,
+        ) -> Iterator[tuple[str, list[str], list[str]]]:
+            walked.append(os.fspath(top))
+            return self._walk.walk(top, onerror)
+
+        discovered = _discover_mcp_logs(self._roots, walk, self._memos)
         if isinstance(discovered, MCPLogIndex):
             # No root was walked, so nothing prunes listings from the last one.
             self._files.clear()
@@ -494,6 +503,13 @@ class _IncrementalMCPLogReader:
             self._walk.clear()
             self._last = None
             return discovered
+        # A finished walk prunes only its own top. Drop what belongs to a
+        # root this pass did not walk.
+        kept = set(walked)
+        for root in list(self._memos):
+            if os.fspath(root) not in kept:
+                del self._memos[root]
+        self._walk.forget_outside(kept)
         results: dict[Path, list[str] | OSError | UnicodeDecodeError] = {}
         for path, _server, _project in discovered.files:
             state = self._files.setdefault(path, _IncrementalMCPFile())

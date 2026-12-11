@@ -162,6 +162,25 @@ def test_listings_of_removed_directories_are_dropped(tree: Path) -> None:
     assert str(tree / "b") not in walk._listings  # pyright: ignore[reportPrivateUsage]
 
 
+def test_listings_outside_the_tops_still_walked_are_dropped(tmp_path: Path) -> None:
+    """A walk prunes only under its own top. A sibling whose name starts
+    with that top stays in the cache until something drops it."""
+    cache = tmp_path / "cache"
+    sibling = tmp_path / "cache2"
+    (cache / "a").mkdir(parents=True)
+    (sibling / "b").mkdir(parents=True)
+    walk = CachedWalk()
+    list(walk.walk(cache))
+    list(walk.walk(sibling))
+
+    walk.forget_outside([cache])
+
+    assert str(cache) in walk._listings  # pyright: ignore[reportPrivateUsage]
+    assert str(cache / "a") in walk._listings  # pyright: ignore[reportPrivateUsage]
+    assert str(sibling) not in walk._listings  # pyright: ignore[reportPrivateUsage]
+    assert str(sibling / "b") not in walk._listings  # pyright: ignore[reportPrivateUsage]
+
+
 def test_a_symlink_whose_target_changes_type_elsewhere(tmp_path: Path) -> None:
     root = tmp_path / "root"
     root.mkdir()
