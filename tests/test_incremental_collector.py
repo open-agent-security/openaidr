@@ -32,6 +32,12 @@ def _append(path: Path, *records: dict) -> None:
             handle.write(json.dumps(record) + "\n")
 
 
+def _under(path: str | Path, root: Path) -> bool:
+    text = os.fspath(path)
+    top = os.fspath(root)
+    return text == top or text.startswith(top + os.sep)
+
+
 def _reader(root: Path) -> ClaudeCodeReader:
     return ClaudeCodeReader(
         root=root,
@@ -446,6 +452,64 @@ def test_a_removed_mcp_cache_drops_its_directory_listings(tmp_path: Path) -> Non
     assert missing.root_found is False
     assert reader._walk._listings == {}
     assert reader._files == {}
+
+
+def test_a_root_that_is_no_longer_walked_drops_its_listings(tmp_path: Path) -> None:
+    """A walk prunes listings only under the top it was given. One cache
+    root can go away while another remains. The gone root is not walked,
+    so its listings and its directory memo stay unless this pass drops them."""
+    from openaidr.readers.claude_code_mcp import _IncrementalMCPLogReader
+
+    gone = tmp_path / "cache"
+    kept = tmp_path / "cache2"
+    log.write_server_log(gone, "books", [log.calling("s1", "search")])
+    log.write_server_log(kept, "files", [log.calling("s1", "read")])
+    reader = _IncrementalMCPLogReader(roots=(gone, kept))
+    reader.read()
+    assert any(_under(path, gone) for path in reader._walk._listings)
+    assert gone in reader._memos
+
+    shutil.rmtree(gone)
+    index = reader.read()
+
+    assert index.root_found is True
+    assert ("-work-project", "s1") in index.by_session
+    assert "files" in index.by_session[("-work-project", "s1")].connections
+    assert "books" not in index.by_session[("-work-project", "s1")].connections
+    assert not any(_under(path, gone) for path in reader._walk._listings)
+    assert any(_under(path, kept) for path in reader._walk._listings)
+    assert gone not in reader._memos
+    assert kept in reader._memos
+    assert reader._files
+    assert not any(_under(str(path), gone) for path in reader._files)
+
+
+def test_a_moved_cache_root_drops_the_old_listings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The default reader asks for the cache root on every pass. A new
+    root is walked. The previous root is not, so its listings stay unless
+    this pass drops them."""
+    from openaidr.readers.claude_code_mcp import _IncrementalMCPLogReader
+
+    old = tmp_path / "old"
+    new = tmp_path / "new"
+    log.write_server_log(old, "books", [log.calling("s1", "search")])
+    log.write_server_log(new, "files", [log.calling("s1", "read")])
+    monkeypatch.setenv("CLAUDE_CLI_CACHE_DIR", str(old))
+    reader = _IncrementalMCPLogReader()
+    reader.read()
+    assert any(_under(path, old) for path in reader._walk._listings)
+
+    monkeypatch.setenv("CLAUDE_CLI_CACHE_DIR", str(new))
+    index = reader.read()
+
+    assert "files" in index.by_session[("-work-project", "s1")].connections
+    assert "books" not in index.by_session[("-work-project", "s1")].connections
+    assert not any(_under(path, old) for path in reader._walk._listings)
+    assert any(_under(path, new) for path in reader._walk._listings)
+    assert not any(_under(str(path), old) for path in reader._memos)
+    assert not any(_under(str(path), old) for path in reader._files)
 
 
 def test_a_partial_mcp_record_alone_does_not_rebuild_the_index(tmp_path: Path) -> None:

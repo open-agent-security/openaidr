@@ -31,7 +31,7 @@ import functools
 import os
 import stat
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 
 #: A directory changed this recently is listed again rather than trusted.
@@ -59,6 +59,21 @@ class CachedWalk:
         that is not walked again, because it is gone, never gets that prune.
         """
         self._listings.clear()
+
+    def forget_outside(self, tops: Iterable[os.PathLike[str] | str]) -> None:
+        """Drop listings that sit under none of `tops`.
+
+        A finished walk prunes only the top it was given. A top that this
+        pass does not walk keeps its listings until this drops them. A
+        sibling whose name starts with a top is not under that top.
+        """
+        prefixes: list[tuple[str, str]] = []
+        for top in tops:
+            text = os.fspath(top)
+            prefixes.append((text, os.path.join(text, "")))
+        for path in list(self._listings):
+            if not any(path == top or path.startswith(child) for top, child in prefixes):
+                del self._listings[path]
 
     def walk(
         self,
