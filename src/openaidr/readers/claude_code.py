@@ -651,6 +651,20 @@ class ClaudeCodeReader:
         self._incremental.move_to_end(path)
         try:
             events, failure = projection.read(path)
+            if failure is not None:
+                # The budget below never evicts the path just read. A file
+                # that is gone would stay the newest entry, and its
+                # projection would stay while a watcher keeps naming it.
+                # Another stat failure is not absence, so the projection stays.
+                try:
+                    path.stat()
+                    missing = False
+                except FileNotFoundError:
+                    missing = True
+                except OSError:
+                    missing = False
+                if missing:
+                    self._incremental.pop(path, None)
         finally:
             # Include an unfinished trailing record in the budget. Never evict
             # the file just read: it is last after move_to_end above, so an
