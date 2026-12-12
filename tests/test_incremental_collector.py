@@ -737,6 +737,43 @@ def test_incremental_cache_releases_least_recently_used_transcripts(tmp_path: Pa
         assert set(reader._incremental) == {paths[0], paths[2]}
 
 
+def test_a_deleted_transcript_drops_its_projection(tmp_path: Path) -> None:
+    """A deleted transcript must not keep its projection.
+
+    `collect_file` marks that path as the newest cache entry. The budget
+    never removes the newest entry. A watcher that names the deleted file
+    would keep the projection for the life of the reader.
+    """
+    import gc
+    import weakref
+
+    path = write_session(
+        tmp_path,
+        "-work-project",
+        [user_text("s1", "u1", "2026-09-18T10:00:00Z", "investigate")],
+    )
+    other = write_session(
+        tmp_path,
+        "-work-project-2",
+        [user_text("s2", "u2", "2026-09-18T10:00:00Z", "investigate")],
+    )
+    reader = _reader(tmp_path)
+    reader.collect_file(path)
+    reader.collect_file(other)
+    held = reader._incremental[other]
+    gone = weakref.ref(reader._incremental[path])
+    path.unlink()
+
+    sessions, failures = reader.collect_file(path)
+
+    gc.collect()
+    assert sessions == []
+    assert failures and str(path) in failures[0].message
+    assert path not in reader._incremental
+    assert gone() is None
+    assert reader._incremental[other] is held
+
+
 def test_incremental_cache_keeps_an_oversized_active_transcript_cached(tmp_path: Path) -> None:
     path = write_session(
         tmp_path,
