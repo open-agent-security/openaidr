@@ -774,6 +774,39 @@ def test_a_deleted_transcript_drops_its_projection(tmp_path: Path) -> None:
     assert reader._incremental[other] is held
 
 
+def test_a_deleted_transcript_drops_its_recovery_copy(tmp_path: Path) -> None:
+    """The recovery copy must go when the projection does.
+
+    `recorded()` stores that copy on the reader. Dropping the projection
+    does not drop the copy. A watcher that names the deleted file would
+    keep the copy for the life of the reader.
+    """
+    import gc
+    import weakref
+
+    path = write_session(
+        tmp_path,
+        "-work-project",
+        [
+            user_text("s1", "u1", "2026-09-18T10:00:00Z", "investigate"),
+            assistant_tool_use("s1", "u2", "2026-09-18T10:00:01Z", "call1", "Read"),
+            tool_result("s1", "u3", "2026-09-18T10:00:02Z", "call1", "file contents " * 40),
+        ],
+    )
+    reader = _reader(tmp_path)
+    reader.collect_file(path)
+    held = weakref.ref(reader._transcripts[path])
+    path.unlink()
+
+    sessions, failures = reader.collect_file(path)
+
+    gc.collect()
+    assert sessions == []
+    assert failures and str(path) in failures[0].message
+    assert path not in reader._transcripts
+    assert held() is None
+
+
 def test_incremental_cache_keeps_an_oversized_active_transcript_cached(tmp_path: Path) -> None:
     path = write_session(
         tmp_path,

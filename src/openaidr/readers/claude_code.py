@@ -665,6 +665,9 @@ class ClaudeCodeReader:
                     missing = False
                 if missing:
                     self._incremental.pop(path, None)
+                    # `recorded()` copied the recovery fold onto the reader.
+                    # Dropping the projection does not drop that copy.
+                    self._transcripts.pop(path, None)
         finally:
             # Include an unfinished trailing record in the budget. Never evict
             # the file just read: it is last after move_to_end above, so an
