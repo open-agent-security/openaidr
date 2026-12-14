@@ -478,7 +478,8 @@ class OpenCodeReader:
             config_root if config_root is not None else default_config_root()
         ).absolute()
         self._newest: dict[Path, int] = {}
-        self._digests: dict[str, str] = {}
+        #: Per database, the digest last returned for each session still in it.
+        self._digests: dict[Path, dict[str, str]] = {}
 
     def locations(self) -> tuple[Path, ...]:
         extra = self._named_database()
@@ -493,7 +494,8 @@ class OpenCodeReader:
         for path in self._databases(failures):
             # A session with a row written since `since` is the set to read;
             # its last activity then decides, as for every kind.
-            for session in self._sessions(path, since, failures):
+            found, _present = self._sessions(path, since, failures)
+            for session in found:
                 if window.since is not None and (
                     session.last_activity_at is None or session.last_activity_at < window.since
                 ):
@@ -503,40 +505,68 @@ class OpenCodeReader:
 
     def collect_file(self, path: Path) -> tuple[list[Session], list[ReaderFailure]]:
         """The sessions a change to one database touched, if they differ from
-        what was last returned for them."""
+        what was last returned for them.
+
+        A session the database no longer holds drops its digest. A database
+        that is gone drops its digests and its newest time. A failed read
+        keeps both, because that read does not show the database is gone.
+        """
         path = path.absolute()
         database = path.with_name(path.name.removesuffix("-wal").removesuffix("-shm"))
         if database != self._named_database() and (
             database.parent != self._root or not _is_database(database.name)
         ):
             return [], []
+        if _database_gone(database):
+            # SQLite reports a missing file as "unable to open", which is the
+            # same text as a file that is there and cannot be read. Absence
+            # is not that failure: the watcher named a file that left.
+            self._forget_database(database)
+            return [], []
         failures: list[ReaderFailure] = []
         newest = self._newest.get(database)
         since = newest - int(_MARGIN.total_seconds() * 1000) if newest is not None else None
+        sessions, present = self._sessions(database, since, failures)
+        if present is None:
+            return [], failures
         changed: list[Session] = []
-        for session in self._sessions(database, since, failures):
+        held = self._digests.setdefault(database, {})
+        for session in sessions:
             digest = hashlib.sha256(repr(session).encode("utf-8")).hexdigest()
-            if self._digests.get(session.session_id) == digest:
+            if held.get(session.session_id) == digest:
                 continue
-            self._digests[session.session_id] = digest
+            held[session.session_id] = digest
             changed.append(session)
+        for session_id in list(held):
+            if session_id.rsplit(":", 1)[-1] not in present:
+                del held[session_id]
+        if not held:
+            self._digests.pop(database, None)
         return changed, failures
+
+    def _forget_database(self, path: Path) -> None:
+        """Drop what this reader kept for a database that is no longer there."""
+        self._newest.pop(path, None)
+        self._digests.pop(path, None)
 
     def _sessions(
         self, path: Path, since: int | None, failures: list[ReaderFailure]
-    ) -> list[Session]:
+    ) -> tuple[list[Session], set[str] | None]:
+        """The sessions changed since `since`, and every session id still in
+        the database. The id set is None when the database was not read."""
         try:
             rows, roots, newest = _read(path, since, failures)
         except FileNotFoundError:
-            return []
+            return [], None
         except sqlite3.OperationalError as error:
             reason = "database busy" if "locked" in str(error) else str(error)
             failures.append(self._failure(f"{path}: {reason}"))
-            return []
+            return [], None
         except (sqlite3.Error, OSError, ValueError) as error:
             failures.append(self._failure(f"{path}: {error}"))
-            return []
+            return [], None
         self._newest[path] = max(newest, self._newest.get(path, 0))
+        present = {str(session_id) for session_id in roots}
         servers: dict[tuple[str, ...], dict[str, str]] = {}
         sessions: list[Session] = []
         for row in rows:
@@ -545,7 +575,7 @@ class OpenCodeReader:
             if files not in servers:
                 servers[files] = self._servers(files, failures)
             sessions.append(_session(row, roots.get(str(row.session["id"]), ""), servers[files]))
-        return sessions
+        return sessions, present
 
     def _databases(self, failures: list[ReaderFailure]) -> list[Path]:
         """`opencode.db`, a non-default channel's `opencode-<channel>.db`, and
@@ -613,6 +643,17 @@ class OpenCodeReader:
 
 def _is_database(name: str) -> bool:
     return name == DATABASE or (name.startswith("opencode-") and name.endswith(".db"))
+
+
+def _database_gone(path: Path) -> bool:
+    """True when `path` is not on disk. Any other stat failure is not absence."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def _configured(path: Path, failures: list[ReaderFailure]) -> list[str]:
