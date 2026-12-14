@@ -501,3 +501,77 @@ def test_a_named_database_with_a_nonstandard_name_is_read_incrementally(
     assert reader.locations() == (tmp_path / "data",)
     changed, failures = reader.collect_file(named)
     assert failures == [] and [s.session_id for s in changed] == ["opencode:ses_named"]
+
+
+def test_collect_file_drops_the_digest_of_a_removed_session(tmp_path: Path) -> None:
+    """A session the database no longer holds drops its digest.
+
+    The other session stays, and it is not returned again. The removed
+    session coming back is new, so it is returned.
+    """
+    db = _db(tmp_path)
+    session(db, "ses_a", title="a")
+    session(db, "ses_b", title="b")
+    reader = _reader(tmp_path)
+    path = tmp_path / "data" / "opencode.db"
+    first, failures = reader.collect_file(path)
+    assert failures == []
+    assert {s.session_id for s in first} == {"opencode:ses_a", "opencode:ses_b"}
+
+    db.execute("DELETE FROM session WHERE id = 'ses_b'")
+    db.commit()
+    again, failures = reader.collect_file(path)
+    assert failures == [] and again == []
+    assert set(reader._digests[path]) == {"opencode:ses_a"}
+
+    session(db, "ses_b", title="b")
+    back, failures = reader.collect_file(path)
+    assert failures == []
+    assert [s.session_id for s in back] == ["opencode:ses_b"]
+
+
+def test_collect_file_drops_a_database_that_is_gone(tmp_path: Path) -> None:
+    """A database that is gone drops its digests and its newest time.
+
+    The next file at that path is read from the start, including a session
+    whose times are older than the watermark the deleted file had set.
+    """
+    path = tmp_path / "data" / "opencode.db"
+    db = create(path)
+    session(db, "ses_a", title="a", updated=600)
+    db.close()
+    reader = _reader(tmp_path)
+    first, failures = reader.collect_file(path)
+    assert failures == [] and [s.session_id for s in first] == ["opencode:ses_a"]
+
+    path.unlink()
+    gone, failures = reader.collect_file(path)
+    assert gone == [] and failures == []
+    assert reader._digests == {} and reader._newest == {}
+
+    db = create(path)
+    session(db, "ses_old", title="old", updated=0)
+    db.close()
+    back, failures = reader.collect_file(path)
+    assert failures == [] and [s.session_id for s in back] == ["opencode:ses_old"]
+
+
+def test_a_database_that_cannot_be_read_keeps_its_digest(tmp_path: Path) -> None:
+    """A failed read does not show that a session left, so the digest stays."""
+    path = tmp_path / "data" / "opencode.db"
+    db = create(path)
+    session(db, "ses_a", title="a")
+    db.close()
+    reader = _reader(tmp_path)
+    first, failures = reader.collect_file(path)
+    assert failures == [] and len(first) == 1
+    held = dict(reader._digests[path])
+    newest = reader._newest[path]
+    path.chmod(0)
+    try:
+        sessions, failures = reader.collect_file(path)
+    finally:
+        path.chmod(0o644)
+    assert sessions == [] and failures
+    assert reader._digests[path] == held
+    assert reader._newest[path] == newest

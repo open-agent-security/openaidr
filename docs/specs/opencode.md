@@ -196,7 +196,9 @@ not.
 - **Incremental**: a change to a database or its `-wal` or `-shm` file reads the
   sessions with a row whose `time_updated` is at or after the newest time the
   last read saw, less 5 seconds. A session is returned only when it differs
-  from the last one returned for it.
+  from the last one returned for it. A session the database no longer holds
+  drops that digest. A database that is gone drops its digests and its newest
+  time. A read that fails keeps both. The maps stay in memory.
 - **Locations**: the data directory. `$OPENCODE_DB` also adds the parent of a file it names outside that directory.
 
 ## Failure behavior
