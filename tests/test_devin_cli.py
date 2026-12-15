@@ -1351,6 +1351,40 @@ def test_collect_file_drops_the_digest_of_a_removed_session(tmp_path: Path) -> N
     assert [s.session_id for s in restored] == ["devin:b"]
 
 
+def test_collect_file_drops_digests_when_the_store_file_is_gone(tmp_path: Path) -> None:
+    """A missing store file drops every digest.
+
+    Deleting the file is not a row the next read can see is gone. The map
+    would otherwise keep every session this process had returned. The same
+    session in a new file is returned again. A file that is there and cannot
+    be read keeps the digests, because that read does not show it left.
+    """
+    root = tmp_path / "cli"
+    store = create_store(root)
+    write_session(store, StoredSession(id="a", nodes=[Node(1, None, user("x"))], main_chain_id=1))
+    reader = DevinCliReader(root=root)
+    first, failures = reader.collect_file(store)
+    assert failures == []
+    assert [s.session_id for s in first] == ["devin:a"]
+
+    store.unlink()
+    gone, failures = reader.collect_file(store)
+    assert gone == [] and failures == []
+    assert reader._emitted == {}
+
+    store = create_store(root)
+    write_session(store, StoredSession(id="a", nodes=[Node(1, None, user("x"))], main_chain_id=1))
+    back, failures = reader.collect_file(store)
+    assert failures == []
+    assert [s.session_id for s in back] == ["devin:a"]
+
+    store.write_bytes(b"not a database")
+    held = dict(reader._emitted)
+    unreadable, failures = reader.collect_file(store)
+    assert unreadable == [] and failures
+    assert reader._emitted == held
+
+
 def test_collect_file_returns_only_sessions_with_new_rows(tmp_path: Path) -> None:
     root = tmp_path / "cli"
     store = create_store(root)
