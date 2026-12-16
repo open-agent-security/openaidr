@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 
 from openaidr.collector import Collection
-from openaidr.model import MCPConnection, Session, ToolCall, Turn
+from openaidr.model import MCPConnection, MCPLogState, Session, ToolCall, Turn
 from openaidr.readers.base import ReaderFailure
 from openaidr.render import parse_since, render_json, render_text
 
@@ -356,6 +356,55 @@ def test_mcp_coverage_explanations_do_not_assume_a_single_agent_kind() -> None:
     assert "pruned on the agent's schedule, not ours" not in output
     assert "under one project" not in output
     assert "filed under this id" not in output
+
+
+def test_a_missing_or_unreadable_log_is_not_called_a_cache() -> None:
+    """`no_log_root`, `log_root_unreadable` and `log_discovery_incomplete`
+    are shared. Codex, Devin and Cursor reach them with no cache directory.
+    The text must not say the log is a cache."""
+    call = ToolCall(
+        span="codex:s1:c1",
+        tool_name="search",
+        mcp_server="books",
+        status="unknown",
+        arguments={},
+        result=None,
+        result_size=None,
+        error_text=None,
+        truncated=False,
+    )
+    turn = Turn(
+        position=0, key="u1", role="assistant", text="", is_sidechain=False, tool_calls=(call,)
+    )
+
+    def session(session_id: str, state: MCPLogState) -> Session:
+        return Session(
+            session_id=session_id,
+            agent_kind="codex",
+            source="codex",
+            started_at=_START,
+            model=None,
+            working_directory=None,
+            machine=None,
+            user=None,
+            mcp_log_state=state,
+            turns=(turn,),
+        )
+
+    output = render_text(
+        Collection(
+            sessions=[
+                session("codex:s1", "no_log_root"),
+                session("codex:s2", "log_root_unreadable"),
+                session("codex:s3", "log_discovery_incomplete"),
+            ],
+            failures=[],
+        )
+    )
+    assert "cache" not in output
+    assert "no log at the known path" in output
+    assert "the log location exists but could not be opened" in output
+    assert "part of the logs could not be read whole" in output
 
 
 def test_the_summary_states_the_remainder_when_the_tool_list_is_cut() -> None:
