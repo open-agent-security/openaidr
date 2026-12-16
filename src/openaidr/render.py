@@ -7,7 +7,6 @@ resolved to a component and nothing is judged.
 from __future__ import annotations
 
 import json
-import platform
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -82,14 +81,13 @@ def render_text(collection: Collection, detail: bool = False) -> str:
 _MCP_LOG_STATE_EXPLANATIONS: dict[MCPLogState, Callable[[int], str]] = {
     "applied": lambda _n: "",
     "no_log_root": lambda n: (
-        f"{n} could not be read: no cache directory at any known path on "
-        f"{platform.system() or 'this platform'}. Transport, server identity and "
-        "MCP call outcomes are unavailable, not absent."
+        f"{n} could not be read: no log at the known path. Transport, server "
+        "identity and MCP call outcomes are unavailable, not absent."
     ),
     "log_root_unreadable": lambda n: (
-        f"{n} could not be read: the cache directory exists but could not be "
-        "opened — a permission or transient filesystem failure, not an unsupported "
-        "platform. Transport, server identity and MCP call outcomes are unavailable, "
+        f"{n} could not be read: the log location exists but could not be "
+        "opened — a permission or transient filesystem failure, not a missing "
+        "log. Transport, server identity and MCP call outcomes are unavailable, "
         "not absent."
     ),
     "no_log_for_session": lambda n: (
@@ -114,7 +112,7 @@ _MCP_LOG_STATE_EXPLANATIONS: dict[MCPLogState, Callable[[int], str]] = {
         "— cannot be established. The log found for it may be that file's."
     ),
     "log_discovery_incomplete": lambda n: (
-        f"{n} withheld everything: part of the cache could not be read whole, so "
+        f"{n} withheld everything: part of the logs could not be read whole, so "
         "neither this session's log nor its absence is established — a log found "
         "may not be the only one that exists, and a log not found may simply sit "
         "in the part that went unread."
