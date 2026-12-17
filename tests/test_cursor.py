@@ -20,6 +20,7 @@ from openaidr.kinds import parse_kind_filter
 from openaidr.model import Session, ToolCall
 from openaidr.readers.base import Window
 from openaidr.readers.cursor import CursorReader
+from openaidr.readers.cursor_log import CursorLogs
 from tests.fixtures import cursor_store as cs
 from tests.fixtures.cursor_store import T0, Conversation
 
@@ -975,6 +976,33 @@ def test_a_deleted_log_still_rebuilds_the_session_it_had_enriched(home: Path, lo
 
     assert [s.session_id for s in again] == ["cursor:a1"]
     assert again[0].responses == ()
+
+
+def test_a_log_root_replaced_by_a_file_drops_the_parsed_logs(tmp_path: Path) -> None:
+    """A missing log directory drops the logs already parsed. A file at that
+    path is not a directory either, so it drops them too."""
+    root = tmp_path / "logs"
+    cs.write_log(
+        root,
+        [
+            cs.turn_start(T0, "a1", "req-1"),
+            cs.usage(T0, "gpt-5.5", input_tokens=10, output_tokens=1),
+        ],
+    )
+    logs = CursorLogs(root)
+    state, failures = logs.refresh()
+    assert state is None and failures == [] and logs._files
+
+    for child in root.iterdir():
+        child.unlink()
+    root.rmdir()
+    root.write_text("not a directory")
+
+    state, failures = logs.refresh()
+
+    assert logs._files == {}
+    assert state == "log_root_unreadable"
+    assert failures == [f"{root}: not a directory"]
 
 
 def test_a_changed_server_metadata_file_rebuilds_every_session(home: Path, logs: Path) -> None:

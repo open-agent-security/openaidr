@@ -318,6 +318,9 @@ class CursorLogs:
         except OSError as error:
             return "log_root_unreadable", [f"{self.root}: {error}"]
         if not stat.S_ISDIR(info.st_mode):
+            # A missing root drops its logs. A file at the same path is not a
+            # root either, and the last parse would otherwise stay.
+            self._files.clear()
             return "log_root_unreadable", [f"{self.root}: not a directory"]
         try:
             names = sorted(os.listdir(self.root))
