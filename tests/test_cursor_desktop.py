@@ -488,6 +488,49 @@ def test_collect_file_drops_the_digest_of_a_removed_conversation(
     assert "cursor:b" in reader._digests
 
 
+def test_a_state_database_replaced_by_a_directory_drops_decoded_stores(
+    tmp_path: Path, user_data: Path
+) -> None:
+    """A missing database drops the conversations already decoded. A directory
+    at that path is not a database either, so it drops them too.
+
+    A regular file that cannot be read is a failed read. It keeps the stores
+    and the desktop digest. A CLI session's digest stays either way.
+    """
+    reader = _reader(tmp_path, user_data)
+    home = tmp_path / "home" / ".cursor"
+    cli = Conversation("cli")
+    cli.user("stay")
+    store = cli.write(home / "chats")
+    desktop = Conversation("a")
+    desktop.user("one")
+    db = desktop.write_desktop(user_data)
+
+    assert [s.session_id for s in reader.collect_file(store)[0]] == ["cursor:cli"]
+    assert [s.session_id for s in reader.collect_file(db)[0]] == ["cursor:a"]
+    assert reader._composers
+
+    for suffix in ("-wal", "-shm"):
+        db.with_name(db.name + suffix).unlink(missing_ok=True)
+    db.write_bytes(b"not a database")
+    kept, failures = reader.collect_file(db)
+    assert kept == [] and failures
+    assert reader._composers
+    assert "cursor:a" in reader._digests
+    assert "cursor:cli" in reader._digests
+
+    db.unlink()
+    db.mkdir()
+    sessions, failures = reader.collect_file(db)
+
+    assert sessions == []
+    assert [f.message for f in failures] == [f"{db}: not a regular file"]
+    assert reader._composers == {}
+    assert "cursor:a" not in reader._digests
+    assert "cursor:cli" in reader._digests
+    assert reader.collect_file(store) == ([], [])
+
+
 def test_a_new_log_line_returns_the_session_it_enriches(tmp_path: Path, user_data: Path) -> None:
     c = Conversation("c1")
     c.user("go")

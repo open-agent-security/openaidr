@@ -346,7 +346,7 @@ account takes the desktop app's plan.
 |---|---|
 | `collect_file(path)` | `state.vscdb`, its WAL, or a structured log rebuilds every desktop conversation. A conversation is returned when its digest differs from the one last returned. A transcript returns that conversation, from the CLI store or the desktop database, on the same rule |
 | Digests | The next read of the state database drops a digest for a conversation it no longer holds. A CLI session's digest stays. |
-| Cache | Each conversation's decoded store is kept against the SHA-256 of its `composerData` value, so an unchanged conversation reads no blobs |
+| Cache | Each conversation's decoded store is kept against the SHA-256 of its `composerData` value, so an unchanged conversation reads no blobs. A missing database, and a path that is not a regular file, drops those stores and the desktop digests. A file that is there and cannot be read keeps both |
 
 ## Coverage by agent kind
 
