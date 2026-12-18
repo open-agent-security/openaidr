@@ -1138,7 +1138,12 @@ class CursorReader:
             failures.append(self._failure(f"{path}: {error}"))
             return []
         if not stat.S_ISREG(info.st_mode):
+            # A missing database drops its conversations. A path that is not
+            # a file is not a database either, and the last decode would
+            # otherwise stay for the life of this reader.
             failures.append(self._failure(f"{path}: not a regular file"))
+            self._composers = {}
+            self._forget_desktop()
             return []
         try:
             self._composers, warnings = _read_desktop(path, self._composers)
