@@ -835,15 +835,19 @@ def test_a_path_that_is_not_a_transcript_file_drops_its_projection(tmp_path: Pat
     held = reader._incremental[other]
     gone = weakref.ref(reader._incremental[path])
 
-    path.chmod(0)
-    try:
+    original_open = Path.open
+
+    def deny(candidate: Path, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("denied")
+        return original_open(candidate, *args, **kwargs)
+
+    with patch.object(Path, "open", deny):
         sessions, failures = reader.collect_file(path)
-        assert sessions == []
-        assert failures and str(path) in failures[0].message
-        assert path in reader._incremental
-        assert gone() is not None
-    finally:
-        path.chmod(0o644)
+    assert sessions == []
+    assert failures and str(path) in failures[0].message
+    assert path in reader._incremental
+    assert gone() is not None
 
     path.unlink()
     path.mkdir()
