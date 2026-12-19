@@ -807,6 +807,105 @@ def test_a_deleted_transcript_drops_its_recovery_copy(tmp_path: Path) -> None:
     assert held() is None
 
 
+def test_a_path_that_is_not_a_transcript_file_drops_its_projection(tmp_path: Path) -> None:
+    """A missing transcript drops its projection. A directory at that path,
+    or a parent that is a file, is not a transcript either, so it drops
+    the projection too.
+
+    The budget never removes the newest entry. A watcher that names the
+    path would keep the projection for the life of the reader. A file that
+    is there and cannot be read keeps the projection.
+    """
+    import gc
+    import weakref
+
+    path = write_session(
+        tmp_path,
+        "-work-project",
+        [user_text("s1", "u1", "2026-09-18T10:00:00Z", "investigate")],
+    )
+    other = write_session(
+        tmp_path,
+        "-work-project-2",
+        [user_text("s2", "u2", "2026-09-18T10:00:00Z", "investigate")],
+    )
+    reader = _reader(tmp_path)
+    reader.collect_file(path)
+    reader.collect_file(other)
+    held = reader._incremental[other]
+    gone = weakref.ref(reader._incremental[path])
+
+    path.chmod(0)
+    try:
+        sessions, failures = reader.collect_file(path)
+        assert sessions == []
+        assert failures and str(path) in failures[0].message
+        assert path in reader._incremental
+        assert gone() is not None
+    finally:
+        path.chmod(0o644)
+
+    path.unlink()
+    path.mkdir()
+    sessions, failures = reader.collect_file(path)
+
+    gc.collect()
+    assert sessions == []
+    assert failures and str(path) in failures[0].message
+    assert path not in reader._incremental
+    assert gone() is None
+    assert reader._incremental[other] is held
+
+    nested = write_session(
+        tmp_path,
+        "-work-project-3",
+        [user_text("s3", "u3", "2026-09-18T10:00:00Z", "investigate")],
+    )
+    reader.collect_file(nested)
+    assert nested in reader._incremental
+    nested.unlink()
+    nested.parent.rmdir()
+    nested.parent.write_text("not a directory")
+    sessions, failures = reader.collect_file(nested)
+    assert sessions == []
+    assert failures and str(nested) in failures[0].message
+    assert nested not in reader._incremental
+    assert reader._incremental[other] is held
+
+
+def test_a_path_that_is_not_a_transcript_file_drops_its_recovery_copy(tmp_path: Path) -> None:
+    """The recovery copy must go when the path is not a transcript file.
+
+    `recorded()` stores that copy on the reader. Dropping the projection
+    does not drop the copy.
+    """
+    import gc
+    import weakref
+
+    path = write_session(
+        tmp_path,
+        "-work-project",
+        [
+            user_text("s1", "u1", "2026-09-18T10:00:00Z", "investigate"),
+            assistant_tool_use("s1", "u2", "2026-09-18T10:00:01Z", "call1", "Read"),
+            tool_result("s1", "u3", "2026-09-18T10:00:02Z", "call1", "file contents " * 40),
+        ],
+    )
+    reader = _reader(tmp_path)
+    reader.collect_file(path)
+    held = weakref.ref(reader._transcripts[path])
+    path.unlink()
+    path.mkdir()
+
+    sessions, failures = reader.collect_file(path)
+
+    gc.collect()
+    assert sessions == []
+    assert failures and str(path) in failures[0].message
+    assert path not in reader._transcripts
+    assert held() is None
+
+
 def test_incremental_cache_keeps_an_oversized_active_transcript_cached(tmp_path: Path) -> None:
     path = write_session(
         tmp_path,
