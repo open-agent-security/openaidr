@@ -1529,3 +1529,51 @@ def test_the_incremental_cache_is_bounded(tmp_path: Path, monkeypatch: pytest.Mo
         reader.collect_file(path)
 
     assert list(reader._cursors) == [p.absolute() for p in paths[1:]]
+
+
+def test_a_path_that_is_not_a_rollout_file_drops_its_cursor(tmp_path: Path) -> None:
+    """A missing rollout drops its cursor. A directory at that path, or a
+    parent that is a file, is not a rollout either, so it drops the cursor
+    too. A file that is there and cannot be read keeps the cursor.
+    """
+    path = Rollout("t1").write(tmp_path)
+    other = Rollout("t2").write(tmp_path)
+    reader = CodexReader(tmp_path)
+    reader.collect_file(path)
+    reader.collect_file(other)
+    held = reader._cursors[other.absolute()]
+
+    original_open = Path.open
+
+    def deny(candidate: Path, *args, **kwargs):
+        if candidate == path:
+            raise PermissionError("denied")
+        return original_open(candidate, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "open", deny)
+        sessions, failures = reader.collect_file(path)
+    assert sessions == []
+    assert failures and str(path) in failures[0].message
+    assert path.absolute() in reader._cursors
+    assert reader._cursors[other.absolute()] is held
+
+    path.unlink()
+    path.mkdir()
+    sessions, failures = reader.collect_file(path)
+    assert sessions == []
+    assert [f.message for f in failures] == [f"{path}: not a regular file"]
+    assert path.absolute() not in reader._cursors
+    assert reader._cursors[other.absolute()] is held
+
+    nested_home = tmp_path / "nested"
+    nested = Rollout("t3").write(nested_home)
+    nested_reader = CodexReader(nested_home)
+    nested_reader.collect_file(nested)
+    nested.unlink()
+    nested.parent.rmdir()
+    nested.parent.write_text("not a directory")
+    sessions, failures = nested_reader.collect_file(nested)
+    assert sessions == []
+    assert failures and str(nested) in failures[0].message
+    assert nested.absolute() not in nested_reader._cursors
