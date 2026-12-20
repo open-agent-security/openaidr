@@ -1667,11 +1667,18 @@ class CodexReader:
         try:
             info = path.stat()
             if not stat.S_ISREG(info.st_mode):
+                # The budget never evicts the path just read.
+                self._cursors.pop(path, None)
                 failures.append(self._failure(f"{path}: not a regular file"))
                 return None
             cursor.read(path)
         except FileNotFoundError:
             self._cursors.pop(path, None)
+            return None
+        except NotADirectoryError as error:
+            # A parent that is a file cannot hold a rollout.
+            self._cursors.pop(path, None)
+            failures.append(self._failure(f"{path}: {error}"))
             return None
         except OSError as error:
             failures.append(self._failure(f"{path}: {error}"))
