@@ -1026,11 +1026,16 @@ def test_a_log_replaced_by_a_directory_drops_the_parsed_log(tmp_path: Path) -> N
     assert set(logs._files) == {kept, gone}
     held = logs._files[kept]
 
-    gone.chmod(0)
-    try:
+    original_open = Path.open
+
+    def deny(candidate: Path, *args, **kwargs):
+        if candidate == gone:
+            raise PermissionError("denied")
+        return original_open(candidate, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "open", deny)
         state, failures = logs.refresh()
-    finally:
-        gone.chmod(0o644)
     assert state is None and failures
     assert gone in logs._files
     assert logs._files[kept] is held
