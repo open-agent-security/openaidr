@@ -91,15 +91,18 @@ def default_root() -> Path:
     return base / "devin" / "cli"
 
 
-def _absent(path: Path) -> bool:
-    """True when `path` is not on disk. Any other stat failure is not absence."""
+def _no_store_file(path: Path) -> bool:
+    """True when `path` is not a store file on disk.
+
+    A missing path, a path that is not a regular file, and a parent that is
+    not a directory all count. Any other stat failure does not.
+    """
     try:
-        path.stat()
-    except FileNotFoundError:
+        return not stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
         return True
     except OSError:
         return False
-    return False
 
 
 @dataclass(frozen=True)
@@ -161,8 +164,9 @@ class DevinCliReader:
         self._root = (root if root is not None else default_root()).resolve()
         #: Per session still in the store, a digest of the session
         #: `collect_file` last returned. In memory only (ADR-0011). A session
-        #: the store no longer contains drops its digest, and a store file
-        #: that is gone drops every digest. A failed read keeps them. What is
+        #: the store no longer contains drops its digest. A store file that
+        #: is gone, or a path that is not a regular file, drops every digest.
+        #: A failed read keeps them. What is
         #: re-emitted is decided by comparing outputs, never by reasoning
         #: about which input an event touched (ADR-0018).
         self._emitted: dict[str, bytes] = {}
@@ -203,8 +207,9 @@ class DevinCliReader:
         a cold read holds, without this reader enumerating what changed.
 
         A session the store no longer contains drops its digest. A store file
-        that is gone drops every digest. A failed read keeps them, because
-        that read does not show the sessions left.
+        that is gone, or a path that is not a regular file, drops every
+        digest. A failed read keeps them, because that read does not show
+        the sessions left.
         """
         path = path.resolve()
         store_path = self._root / STORE
@@ -218,7 +223,7 @@ class DevinCliReader:
         if store is None:
             # Absence is not a failed read. A busy store, a bad schema, or an
             # unreadable file still holds the sessions the digests name.
-            if _absent(store_path):
+            if _no_store_file(store_path):
                 self._emitted.clear()
             return [], failures
         logs = RunLogs.load(self._root)
@@ -255,11 +260,13 @@ class DevinCliReader:
         if not stat.S_ISDIR(root_mode):
             return None, [self._failure(f"{self._root}: not a directory")]
         try:
-            path.stat()
+            info = path.stat()
         except FileNotFoundError:
             return None, []
         except OSError as error:
             return None, [self._failure(f"{path}: {error}")]
+        if not stat.S_ISREG(info.st_mode):
+            return None, [self._failure(f"{path}: not a regular file")]
         try:
             connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2.0)
         except sqlite3.Error as error:
