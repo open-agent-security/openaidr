@@ -76,6 +76,7 @@ Devin Desktop's local agent are one agent writing one store.*
 | Condition | Result |
 |---|---|
 | No data root, or no store | No sessions, and no failure |
+| A store path that is not a regular file | Failure, with the path |
 | Unreadable root or store | Failure, with the path |
 | Locked past a 2-second timeout | Failure: store busy |
 | A required table or column missing | Failure: unsupported schema, naming what is missing |
@@ -269,10 +270,10 @@ ADR-0011's discipline, applied to a database (ADR-0018):
 | Rule | Detail |
 |---|---|
 | Committed unit | A committed row: what a newline-terminated record is to JSONL |
-| What is held | Per session still in the store, a digest of the session last returned. A session the store no longer contains drops its digest. A missing store file drops every digest. A failed read keeps the digests. In memory, never persisted |
+| What is held | Per session still in the store, a digest of the session last returned. A session the store no longer contains drops its digest. A missing store file, and a path that is not a regular file, drop every digest. A failed read keeps the digests. In memory, never persisted |
 | `collect_file(path)` | Any path under the data root that can change a session: `sessions.db`, `sessions.db-wal` (a WAL commit changes only `-wal`), a run log, a session lock. Every session is rebuilt; those whose digest differs are returned. Any other path: nothing |
 | The invariant | After any event, a consumer that replaced the sessions returned holds exactly what a cold read returns. One session's lock changes another's placement, so outputs are compared rather than inputs traced (ADR-0018) |
-| Replaced store | While the file remains, different content is returned and identical content is not returned. A pass that finds the file gone drops every digest. The next file's sessions are returned |
+| Replaced store | While the file remains, different content is returned and identical content is not returned. A pass that finds the file gone, or finds a path that is not a regular file, drops every digest. The next file's sessions are returned |
 | Between reads | Responses replace by `(session, response_id)`. **Turns can disappear on regeneration**, so a consumer replaces a `devin` session's turns wholesale |
 
 ## Model additions

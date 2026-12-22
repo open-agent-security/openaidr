@@ -1385,6 +1385,54 @@ def test_collect_file_drops_digests_when_the_store_file_is_gone(tmp_path: Path) 
     assert reader._emitted == held
 
 
+def test_collect_file_drops_digests_when_the_store_is_not_a_file(tmp_path: Path) -> None:
+    """A directory at the store path is not a store, so every digest drops.
+
+    A missing file already drops them. A directory at that path, or a data
+    root that is a file, is not a store either, and the last digest stayed
+    for the life of the reader. A regular file that cannot be read keeps
+    the digests, because that read does not show the store left.
+    """
+    root = tmp_path / "cli"
+    store = create_store(root)
+    write_session(store, StoredSession(id="a", nodes=[Node(1, None, user("x"))], main_chain_id=1))
+    reader = DevinCliReader(root=root)
+    first, failures = reader.collect_file(store)
+    assert failures == []
+    assert [s.session_id for s in first] == ["devin:a"]
+
+    store.write_bytes(b"not a database")
+    held = dict(reader._emitted)
+    unread, failures = reader.collect_file(store)
+    assert unread == [] and failures
+    assert reader._emitted == held
+
+    store.unlink()
+    store.mkdir()
+    gone, failures = reader.collect_file(store)
+    assert gone == []
+    assert [f.message for f in failures] == [f"{store}: not a regular file"]
+    assert reader._emitted == {}
+
+    store.rmdir()
+    store = create_store(root)
+    write_session(store, StoredSession(id="a", nodes=[Node(1, None, user("x"))], main_chain_id=1))
+    back, failures = reader.collect_file(store)
+    assert failures == []
+    assert [s.session_id for s in back] == ["devin:a"]
+    assert reader._emitted
+
+    store.unlink()
+    for leftover in root.iterdir():
+        leftover.unlink()
+    root.rmdir()
+    root.write_text("not a directory")
+    gone, failures = reader.collect_file(store)
+    assert gone == []
+    assert [f.message for f in failures] == [f"{root}: not a directory"]
+    assert reader._emitted == {}
+
+
 def test_collect_file_returns_only_sessions_with_new_rows(tmp_path: Path) -> None:
     root = tmp_path / "cli"
     store = create_store(root)
