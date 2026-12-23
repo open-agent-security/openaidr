@@ -1001,8 +1001,9 @@ class CursorReader:
         """Rebuild the sessions one changed file names, and return those that
         differ from what was last returned for them.
 
-        A CLI store that is gone drops the digest of its session. A desktop
-        conversation the state database no longer holds drops its digest too.
+        A CLI store that is gone, or a path that is not a regular file, drops
+        the digest of its session. A desktop conversation the state database
+        no longer holds drops its digest too.
         """
         path = path.absolute()
         failures: list[ReaderFailure] = []
@@ -1071,7 +1072,8 @@ class CursorReader:
     def _read_stores(
         self, stores: Sequence[Path], root_state: str | None, failures: list[ReaderFailure]
     ) -> list[Session | None]:
-        """Read each store. A store that is gone drops its CLI digest."""
+        """Read each store. A store that is gone, or a path that is not a
+        regular file, drops its CLI digest."""
         sessions: list[Session | None] = []
         for store in stores:
             session = self._read(store, root_state, failures)
@@ -1349,14 +1351,17 @@ class CursorReader:
 
 
 def _missing(path: Path) -> bool:
-    """True when `path` is not on disk. Any other stat failure is not absence."""
+    """True when `path` is not a store file on disk.
+
+    A missing path, a path that is not a regular file, and a parent that is
+    not a directory all count. Any other stat failure does not.
+    """
     try:
-        path.stat()
-    except FileNotFoundError:
+        return not stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
         return True
     except OSError:
         return False
-    return False
 
 
 def _leaf_id(session_id: str) -> str | None:
