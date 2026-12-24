@@ -13,7 +13,11 @@ import pytest
 from openaidr.model import LOCAL_ONLY
 from openaidr.readers.base import Window
 from openaidr.readers.claude_code import ClaudeCodeReader
-from openaidr.readers.claude_code_mcp import cache_roots, read_mcp_logs
+from openaidr.readers.claude_code_mcp import (
+    _IncrementalMCPLogReader,
+    cache_roots,
+    read_mcp_logs,
+)
 from tests.fixtures import mcp_logs as log
 from tests.fixtures.claude_jsonl import (
     assistant_tool_use,
@@ -1538,3 +1542,46 @@ def test_an_unresolved_log_for_an_incomplete_server_is_not_called_a_pruned_cache
 
     (session,) = _collect(root, cache)
     assert session.mcp_log_state == "log_discovery_incomplete"
+
+
+def test_an_mcp_log_that_is_not_a_regular_file_drops_its_cursor(tmp_path: Path) -> None:
+    """A missing log already leaves the cursor cache on the next discovery.
+
+    A name the walk still lists can stop being a regular file: a dangling
+    symlink, or a FIFO. The last complete lines would otherwise stay for the
+    life of the reader. A regular file that cannot be read keeps them.
+    Another log's cursor stays either way.
+    """
+    cache = tmp_path / "cache"
+    kept = log.write_server_log(cache, "files", [log.connected("s1")])
+    gone = log.write_server_log(cache, "books", [log.calling("s1", "search")])
+    reader = _IncrementalMCPLogReader(roots=(cache,))
+    reader.read()
+    assert set(reader._files) == {kept, gone}
+    held = reader._files[kept]
+    assert reader._files[gone]._lines
+
+    with gone.open("a", encoding="utf-8") as handle:
+        handle.write("\n")
+
+    original_open = Path.open
+
+    def deny(candidate: Path, *args, **kwargs):
+        if candidate == gone:
+            raise PermissionError("denied")
+        return original_open(candidate, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "open", deny)
+        denied = reader.read()
+    assert str(gone) in denied.unreadable
+    assert gone in reader._files
+    assert reader._files[kept] is held
+
+    gone.unlink()
+    gone.symlink_to(tmp_path / "missing.jsonl")
+    missing = reader.read()
+
+    assert str(gone) in missing.unreadable
+    assert set(reader._files) == {kept}
+    assert reader._files[kept] is held

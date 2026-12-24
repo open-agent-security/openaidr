@@ -512,6 +512,19 @@ class _IncrementalMCPLogReader:
         self._walk.forget_outside(kept)
         results: dict[Path, list[str] | OSError | UnicodeDecodeError] = {}
         for path, _server, _project in discovered.files:
+            try:
+                mode = path.stat().st_mode
+            except FileNotFoundError as error:
+                self._files.pop(path, None)
+                results[path] = error
+                continue
+            except OSError:
+                mode = None
+            if mode is not None and not stat.S_ISREG(mode):
+                # Opening a FIFO would block, and the last lines would stay.
+                self._files.pop(path, None)
+                results[path] = OSError(f"{path}: not a regular file")
+                continue
             state = self._files.setdefault(path, _IncrementalMCPFile())
             try:
                 results[path] = state.read(path)
