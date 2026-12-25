@@ -245,7 +245,7 @@ plan is recorded. Nothing is asked of Cursor's server.
 |---|---|
 | Unit | A session: one store and its `meta.json`, plus the log lines and transcript rows that name it |
 | `collect_file(path)` | A store, its WAL or its `meta.json`: that session. A debug log: every session the log names. A transcript: its session. An MCP server's `SERVER_METADATA.json`: every session, since none names the project directory it belongs to. Any other path: nothing. Each session named is rebuilt, and returned when its digest differs from the one last returned (ADR-0018's comparison, scoped to the sessions the event names) |
-| What is held | `collect_file` keeps one digest per session it returned. A missing CLI store drops that session's digest. It also drops a sub-agent digest when the missing store was the sub-agent's. A complete discovery that no longer lists a store drops its digest too. Digests stay in memory. |
+| What is held | `collect_file` keeps one digest per session it returned. A missing CLI store drops that session's digest. It also drops a sub-agent digest when the missing store was the sub-agent's. A complete discovery that no longer lists a store drops its digest too. Digests stay in memory. Each debug log is parsed from where it was last read. A missing log drops that parse. A path that is not a regular file drops it too. A file that cannot be read keeps it. |
 | The invariant | After any event, a consumer that replaced the sessions returned holds what a cold read returns |
 | Between reads | Responses replace by `(session, response_id)`. Turns replace wholesale: compaction can drop older ones |
 
