@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -185,6 +186,18 @@ class CursorIdeLogs:
                 dirnames[:] = []
                 if LOG_NAME in filenames:
                     path = Path(dirpath) / LOG_NAME
+                    try:
+                        mode = path.stat().st_mode
+                    except FileNotFoundError:
+                        continue
+                    except OSError as error:
+                        present.add(path)
+                        failures.append(f"{path}: {error}; its usage is not read")
+                        continue
+                    if not stat.S_ISREG(mode):
+                        # Opening a FIFO would block, and the last parse would stay.
+                        failures.append(f"{path}: not a regular file; its usage is not read")
+                        continue
                     present.add(path)
                     state = self._files.setdefault(path, _File())
                     try:

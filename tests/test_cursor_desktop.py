@@ -7,6 +7,7 @@ mock model (`docs/specs/cursor.md#the-desktop-app`, ADR-0039).
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ from openaidr.collector import default_readers
 from openaidr.model import Session, ToolCall
 from openaidr.readers.base import Window
 from openaidr.readers.cursor import CursorReader, default_user_data_root
+from openaidr.readers.cursor_ide_log import CursorIdeLogs
 from tests.fixtures import cursor_store as cs
 from tests.fixtures.cursor_store import T0, Conversation
 
@@ -545,6 +547,55 @@ def test_a_new_log_line_returns_the_session_it_enriches(tmp_path: Path, user_dat
     changed, _ = reader.collect_file(log)
 
     assert [len(s.responses) for s in changed] == [1]
+
+
+def test_a_structured_log_that_is_not_a_regular_file_drops_its_parse(user_data: Path) -> None:
+    """A missing structured log drops what was parsed. A FIFO at that path is
+    not a log either: opening it would block, and the last parse would stay.
+    A regular file that cannot be read keeps the parse. Another log's parse
+    stays.
+    """
+    kept = cs.write_ide_log(
+        user_data,
+        [cs.ide_turn_start(T0, "c1", "r1"), cs.ide_usage(T0, input_tokens=5, output_tokens=1)],
+    )
+    gone = (
+        user_data
+        / "logs"
+        / "20261021T000000"
+        / "window2"
+        / "exthost"
+        / "anysphere.cursor-always-local"
+        / kept.name
+    )
+    gone.parent.mkdir(parents=True)
+    gone.write_text(kept.read_text(encoding="utf-8"), encoding="utf-8")
+    logs = CursorIdeLogs(user_data / "logs")
+    assert logs.refresh() == []
+    assert set(logs._files) == {kept, gone}
+    held = logs._files[kept]
+
+    original_open = Path.open
+
+    def deny(candidate: Path, *args, **kwargs):
+        if candidate == gone:
+            raise PermissionError("denied")
+        return original_open(candidate, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "open", deny)
+        failures = logs.refresh()
+    assert failures
+    assert gone in logs._files
+    assert logs._files[kept] is held
+
+    gone.unlink()
+    os.mkfifo(gone)
+    failures = logs.refresh()
+
+    assert failures == [f"{gone}: not a regular file; its usage is not read"]
+    assert set(logs._files) == {kept}
+    assert logs._files[kept] is held
 
 
 def test_the_default_readers_read_the_desktop_app_from_its_named_root(user_data: Path) -> None:
