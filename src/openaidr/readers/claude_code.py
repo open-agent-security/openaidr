@@ -652,14 +652,14 @@ class ClaudeCodeReader:
         try:
             events, failure = projection.read(path)
             if failure is not None:
-                # The budget below never evicts the path just read. A file
-                # that is gone would stay the newest entry, and its
-                # projection would stay while a watcher keeps naming it.
-                # Another stat failure is not absence, so the projection stays.
+                # The budget below never evicts the path just read. A path
+                # that is gone, or that is not a regular file, would stay
+                # the newest entry, and its projection would stay while a
+                # watcher keeps naming it. Another stat failure is not
+                # absence, so the projection stays.
                 try:
-                    path.stat()
-                    missing = False
-                except FileNotFoundError:
+                    missing = not stat.S_ISREG(path.stat().st_mode)
+                except (FileNotFoundError, NotADirectoryError):
                     missing = True
                 except OSError:
                     missing = False
