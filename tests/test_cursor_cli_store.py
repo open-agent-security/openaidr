@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from openaidr.readers.base import Window
 from openaidr.readers.cursor import CursorReader
-from tests.fixtures.cursor_store import Conversation
+from tests.fixtures.cursor_store import Conversation, write_server_metadata, write_transcript
 
 
 @pytest.fixture
@@ -92,3 +93,75 @@ def test_a_store_whose_parent_is_a_file_drops_its_digest(home: Path, logs: Path)
     assert failures and str(store) in failures[0].message
     assert "cursor:a1" not in reader._digests
     assert "cursor:b1" in reader._digests
+
+
+def test_a_sidecar_that_is_not_a_file_does_not_block_the_read(home: Path, logs: Path) -> None:
+    """Opening a FIFO would block. A directory is not a sidecar either.
+    The session is still returned, and the unread sidecar is a failure."""
+    reader = _reader(home, logs)
+    conversation = Conversation("a1")
+    conversation.user("go")
+    store = conversation.write(home / "chats")
+    meta = store.parent / "meta.json"
+
+    sessions, failures = reader.collect_file(store)
+    assert failures == []
+    assert [s.session_id for s in sessions] == ["cursor:a1"]
+
+    meta.unlink()
+    os.mkfifo(meta)
+    sessions, failures = reader.collect(Window(since=None))
+    assert [s.session_id for s in sessions] == ["cursor:a1"]
+    assert [f.message for f in failures] == [
+        f"{meta}: not a regular file; its cwd and title are not read"
+    ]
+
+    meta.unlink()
+    meta.mkdir()
+    sessions, failures = reader.collect(Window(since=None))
+    assert [s.session_id for s in sessions] == ["cursor:a1"]
+    assert [f.message for f in failures] == [
+        f"{meta}: not a regular file; its cwd and title are not read"
+    ]
+
+
+def test_a_transcript_that_is_not_a_file_does_not_block_the_read(home: Path, logs: Path) -> None:
+    """A FIFO transcript would block. Client errors from it are not read."""
+    reader = _reader(home, logs)
+    conversation = Conversation("a1")
+    conversation.user("go")
+    store = conversation.write(home / "chats")
+    transcript = write_transcript(home, "/work/app", "a1", [])
+
+    sessions, failures = reader.collect_file(store)
+    assert failures == []
+    assert [s.session_id for s in sessions] == ["cursor:a1"]
+
+    transcript.unlink()
+    os.mkfifo(transcript)
+    sessions, failures = reader.collect(Window(since=None))
+    assert [s.session_id for s in sessions] == ["cursor:a1"]
+    assert [f.message for f in failures] == [
+        f"{transcript}: not a regular file; client errors are not read"
+    ]
+
+
+def test_server_metadata_that_is_not_a_file_does_not_block_the_read(home: Path, logs: Path) -> None:
+    """A FIFO metadata file would block. That server keeps its identifier."""
+    reader = _reader(home, logs)
+    conversation = Conversation("a1")
+    conversation.user("go")
+    store = conversation.write(home / "chats")
+    metadata = write_server_metadata(home, "user-probe", "probe")
+
+    sessions, failures = reader.collect_file(store)
+    assert failures == []
+    assert [s.session_id for s in sessions] == ["cursor:a1"]
+
+    metadata.unlink()
+    os.mkfifo(metadata)
+    sessions, failures = reader.collect(Window(since=None))
+    assert [s.session_id for s in sessions] == ["cursor:a1"]
+    assert [f.message for f in failures] == [
+        f"{metadata}: not a regular file; its server is named by its identifier"
+    ]

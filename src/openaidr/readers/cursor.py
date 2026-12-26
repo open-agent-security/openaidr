@@ -1254,7 +1254,7 @@ class CursorReader:
 
     def _meta_json(self, path: Path, failures: list[ReaderFailure]) -> dict[str, object]:
         try:
-            document = json.loads(path.read_text(encoding="utf-8"))
+            document = json.loads(_sidecar_text(path))
         except FileNotFoundError:
             return {}
         except (OSError, ValueError, UnicodeError, RecursionError) as error:
@@ -1271,7 +1271,7 @@ class CursorReader:
             return []
         path = self._project(cwd) / TRANSCRIPTS / agent_id / f"{agent_id}.jsonl"
         try:
-            raw = path.read_text(encoding="utf-8")
+            raw = _sidecar_text(path)
         except FileNotFoundError:
             return []
         except (OSError, UnicodeError) as error:
@@ -1311,7 +1311,7 @@ class CursorReader:
         for entry in entries:
             path = directory / entry / SERVER_METADATA
             try:
-                document = json.loads(path.read_text(encoding="utf-8"))
+                document = json.loads(_sidecar_text(path))
             except (FileNotFoundError, NotADirectoryError):
                 continue
             except (OSError, ValueError, UnicodeError, RecursionError) as error:
@@ -1348,6 +1348,13 @@ class CursorReader:
 
     def _failure(self, message: str) -> ReaderFailure:
         return ReaderFailure(agent_kind=self.agent_kind, message=message)
+
+
+def _sidecar_text(path: Path) -> str:
+    """UTF-8 text of a sidecar file. Opening a FIFO would block this reader."""
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise OSError("not a regular file")
+    return path.read_text(encoding="utf-8")
 
 
 def _missing(path: Path) -> bool:
