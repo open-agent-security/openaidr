@@ -396,9 +396,16 @@ def _walk_log_dirs(
     return log_dirs, failures
 
 
+def _log_lines(path: Path) -> list[str]:
+    """The lines of one connection log. Opening a FIFO would block."""
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise OSError(f"{path}: not a regular file")
+    return path.read_text(encoding="utf-8").splitlines()
+
+
 def read_mcp_logs(roots: tuple[Path, ...] | None = None) -> MCPLogIndex:
     """Read every MCP connection log this machine has, keyed by session."""
-    return _read_mcp_logs(roots, lambda path: path.read_text(encoding="utf-8").splitlines())
+    return _read_mcp_logs(roots, _log_lines)
 
 
 class _IncrementalMCPFile:
