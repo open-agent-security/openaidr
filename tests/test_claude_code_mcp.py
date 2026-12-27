@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -814,6 +815,17 @@ def test_a_torn_final_line_does_not_lose_the_file(tmp_path: Path) -> None:
     logs, _, _ = index.for_session(SESSION, "-work-project")
     assert logs is not None
     assert logs.connections["books"].transport == "stdio"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_connection_log_that_is_not_a_regular_file_is_unreadable(tmp_path: Path) -> None:
+    """Opening a FIFO would block the cold read."""
+    cache = tmp_path / "cache"
+    fifo = log.write_server_log(cache, "books", [log.connected(SESSION)])
+    fifo.unlink()
+    os.mkfifo(fifo)
+    index = read_mcp_logs((cache,))
+    assert index.unreadable == (str(fifo),)
 
 
 def test_an_undecodable_log_is_reported_not_silently_dropped(tmp_path: Path) -> None:
