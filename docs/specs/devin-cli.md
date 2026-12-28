@@ -77,6 +77,7 @@ Devin Desktop's local agent are one agent writing one store.*
 |---|---|
 | No data root, or no store | No sessions, and no failure |
 | A store path that is not a regular file | Failure, with the path |
+| A run log or a session lock that is not a regular file | Failure, with the path |
 | Unreadable root or store | Failure, with the path |
 | Locked past a 2-second timeout | Failure: store busy |
 | A required table or column missing | Failure: unsupported schema, naming what is missing |

@@ -20,6 +20,7 @@ from __future__ import annotations
 import gzip
 import os
 import re
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -253,7 +254,9 @@ class RunLogs:
                         continue
                     session = entry.name.removesuffix(".lock")
                     try:
-                        text = Path(entry.path).read_text(encoding="utf-8").strip()
+                        path = Path(entry.path)
+                        _require_regular(path)
+                        text = path.read_text(encoding="utf-8").strip()
                         self._locks[session] = int(text)
                     except (OSError, UnicodeDecodeError, ValueError) as error:
                         # This session cannot be placed; every other one can.
@@ -273,8 +276,15 @@ class RunLogs:
         return self._read[path]
 
 
+def _require_regular(path: Path) -> None:
+    """Opening a FIFO would block this reader."""
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise OSError("not a regular file")
+
+
 def read_log(path: Path) -> ProcessLog:
     """Parse one process log. Lines this does not recognise are skipped."""
+    _require_regular(path)
     opener = gzip.open if path.name.endswith(".gz") else open
     first: datetime | None = None
     last: datetime | None = None

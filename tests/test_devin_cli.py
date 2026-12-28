@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1304,6 +1305,37 @@ def test_a_log_parse_failure_is_reported_from_collect(tmp_path: Path) -> None:
     bad.write_bytes(b"not actually gzip")
     sessions, failures = _read(root)
     assert any("devin_20260101-000000_9.log.gz" in f for f in failures)
+    session = next(s for s in sessions if s.session_id == "devin:brave-otter")
+    assert session.mcp_log_state == "log_discovery_incomplete"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_run_log_that_is_not_a_regular_file_is_reported(tmp_path: Path) -> None:
+    """Opening a FIFO would block the collect."""
+    root = tmp_path / "cli"
+    _mcp_session(root)
+    lock(root, "brave-otter", 9)
+    log_path = run_log(root, 9, [*startup(0), *mcp_stdio(1, "gh")])
+    log_path.unlink()
+    os.mkfifo(log_path)
+    sessions, failures = _read(root)
+    assert any(str(log_path) in f and "not a regular file" in f for f in failures)
+    session = next(s for s in sessions if s.session_id == "devin:brave-otter")
+    assert session.mcp_log_state == "log_discovery_incomplete"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_session_lock_that_is_not_a_regular_file_is_reported(tmp_path: Path) -> None:
+    """Opening a FIFO lock would block the collect."""
+    root = tmp_path / "cli"
+    _mcp_session(root)
+    locks = root / "session_locks"
+    locks.mkdir(parents=True)
+    fifo = locks / "brave-otter.lock"
+    os.mkfifo(fifo)
+    run_log(root, 9, [*startup(0), *mcp_stdio(1, "gh")])
+    sessions, failures = _read(root)
+    assert any("brave-otter.lock" in f and "not a regular file" in f for f in failures)
     session = next(s for s in sessions if s.session_id == "devin:brave-otter")
     assert session.mcp_log_state == "log_discovery_incomplete"
 
