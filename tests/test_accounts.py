@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -57,6 +58,15 @@ def test_claude_code_reads_its_account_from_the_file_beside_its_directory(
         email="jane.doe@example.com",
         plan="stripe_subscription",
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_claude_record_that_is_not_a_regular_file_is_no_account(tmp_path: Path) -> None:
+    """Opening a FIFO would block `signed_in`, which must return."""
+    home = _home(tmp_path)
+    os.mkfifo(home / ".claude.json")
+
+    assert signed_in("claude-code", home=home) is None
 
 
 def test_a_moved_claude_directory_keeps_its_file_inside_it(
@@ -730,3 +740,31 @@ def test_the_claude_record_is_chosen_as_getglobalclaudefile_chooses_it(
         directory.chmod(0o700)
 
     assert (found.account_id if found else None) == expected
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_cursor_cli_config_that_is_not_a_regular_file_is_no_account(
+    tmp_path: Path,
+) -> None:
+    """Opening a FIFO would block `signed_in`, which must return."""
+    home = _home(tmp_path)
+    config = tmp_path / "cli"
+    config.mkdir()
+    os.mkfifo(config / "cli-config.json")
+
+    assert signed_in("cursor", config_dir=config, home=home) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_cursor_desktop_database_that_is_not_a_regular_file_is_no_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opening a FIFO database would block `signed_in`, which must return."""
+    home = _home(tmp_path)
+    appdata = tmp_path / "appdata"
+    storage = appdata / "Cursor" / "User" / "globalStorage"
+    storage.mkdir(parents=True)
+    os.mkfifo(storage / "state.vscdb")
+    monkeypatch.setenv("VSCODE_APPDATA", str(appdata))
+
+    assert signed_in("cursor", config_dir=tmp_path / "no-cli", home=home) is None

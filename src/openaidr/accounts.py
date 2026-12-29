@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import sys
 import tomllib
 import unicodedata
@@ -232,6 +233,9 @@ def _cursor_desktop(home: Path) -> Account | None:
     The app writes them after a sign-in and clears them at a sign-out."""
     path = _cursor_state_db(home)
     try:
+        # Opening a FIFO would block, and `signed_in` must return.
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None
         connection = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
     except (sqlite3.Error, OSError, ValueError):
         return None
@@ -457,8 +461,13 @@ def _codex_record(config_dir: Path | None, home: Path) -> Path | None:
     parse is an error there, not a default, so there is no store to read.
     """
     root = _codex_root(config_dir, home)
+    config_path = root / "config.toml"
     try:
-        raw = (root / "config.toml").read_text(encoding="utf-8")
+        # A missing file leaves the default store. A path that is not a
+        # regular file cannot be read, and opening a FIFO would block.
+        if not stat.S_ISREG(config_path.stat().st_mode):
+            return None
+        raw = config_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         store = "file"
     except (OSError, UnicodeDecodeError):
@@ -520,8 +529,11 @@ def _json(path: Path) -> object:
     come from the same account even while the agent rewrites the file. None
     for anything that is not readable JSON: an unreadable path, bytes that
     are not UTF-8, text that does not parse, and nesting deep enough to
-    exhaust the decoder."""
+    exhaust the decoder. A path that is not a regular file is unreadable:
+    opening a FIFO would block."""
     try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return None

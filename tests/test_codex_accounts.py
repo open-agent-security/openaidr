@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -612,3 +614,20 @@ def test_a_payload_codex_would_refuse_names_no_one(
         document = {"auth_mode": "chatgpt", "tokens": {"id_token": token}}
         (home / ".codex" / "auth.json").write_text(json.dumps(document), "utf-8")
         assert (signed_in("codex", home=home) is not None) == named, token
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+@pytest.mark.parametrize("name", ["config.toml", "auth.json"])
+def test_a_codex_sign_in_file_that_is_not_regular_is_no_account(tmp_path: Path, name: str) -> None:
+    """Opening a FIFO would block `signed_in`, which must return.
+
+    A `config.toml` that cannot be read is no store, not the default file
+    store. An `auth.json` that cannot be read is no account.
+    """
+    home = _home(tmp_path)
+    _codex_signed_in_on_disk(home, 'cli_auth_credentials_store = "file"\n')
+    target = home / ".codex" / name
+    target.unlink()
+    os.mkfifo(target)
+
+    assert signed_in("codex", home=home) is None
