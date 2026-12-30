@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -1577,3 +1579,35 @@ def test_a_path_that_is_not_a_rollout_file_drops_its_cursor(tmp_path: Path) -> N
     assert sessions == []
     assert failures and str(nested) in failures[0].message
     assert nested.absolute() not in nested_reader._cursors
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_title_index_that_is_not_a_regular_file_does_not_block_the_read(
+    tmp_path: Path,
+) -> None:
+    """Opening a FIFO would block the collect. Thread names from it are not read."""
+    rollout = Rollout("t")
+    rollout.turn("t1")
+    rollout.user("go")
+    rollout.complete()
+    path = rollout.write(tmp_path)
+    index = tmp_path / "session_index.jsonl"
+    os.mkfifo(index)
+
+    sessions, failures = _read(tmp_path)
+    assert [s.session_id for s in sessions] == ["codex:t"]
+    assert sessions[0].title is None
+    assert failures == [f"{index}: not a regular file; thread names are not read"]
+
+    grown, grown_failures = CodexReader(tmp_path).collect_file(path)
+    assert [s.session_id for s in grown] == ["codex:t"]
+    assert grown[0].title is None
+    assert [f.message for f in grown_failures] == [
+        f"{index}: not a regular file; thread names are not read"
+    ]
+
+    index.unlink()
+    index.mkdir()
+    sessions, failures = _read(tmp_path)
+    assert [s.session_id for s in sessions] == ["codex:t"]
+    assert failures == [f"{index}: not a regular file; thread names are not read"]

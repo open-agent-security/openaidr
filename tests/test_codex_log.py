@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import sys
 from pathlib import Path
+
+import pytest
 
 from openaidr.readers.base import Window
 from openaidr.readers.codex import CodexReader
@@ -264,3 +268,31 @@ def test_the_reader_places_connections_and_carries_each_calls_transport(tmp_path
     ]
     transports = {c.mcp_server: c.transport for t in session.turns for c in t.tool_calls}
     assert transports == {"remote": "streamable-http", "local": None}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_log_database_that_is_not_a_regular_file_is_reported(tmp_path: Path) -> None:
+    """Opening a FIFO would block the collect. The session is still returned."""
+    rollout = Rollout("thread")
+    rollout.turn("t1")
+    rollout.user("go")
+    rollout.complete()
+    path = rollout.write(tmp_path)
+    fifo = tmp_path / "logs_1.sqlite"
+    os.mkfifo(fifo)
+
+    (session,), failures = CodexReader(tmp_path).collect(Window(since=None))
+    assert session.session_id == "codex:thread"
+    assert session.mcp_log_state == "log_root_unreadable"
+    assert [f.message for f in failures] == [f"{fifo}: not a regular file"]
+
+    (grown,), grown_failures = CodexReader(tmp_path).collect_file(path)
+    assert grown.session_id == "codex:thread"
+    assert grown.mcp_log_state == "log_root_unreadable"
+    assert [f.message for f in grown_failures] == [f"{fifo}: not a regular file"]
+
+    fifo.unlink()
+    fifo.mkdir()
+    (session,), failures = CodexReader(tmp_path).collect(Window(since=None))
+    assert session.mcp_log_state == "log_root_unreadable"
+    assert [f.message for f in failures] == [f"{fifo}: not a regular file"]
