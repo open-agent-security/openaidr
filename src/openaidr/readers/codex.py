@@ -1724,6 +1724,17 @@ class CodexReader:
         """The newest name a person gave each thread (`session_index.jsonl`)."""
         path = self._root / INDEX
         try:
+            info = path.stat()
+        except FileNotFoundError:
+            return {}
+        except OSError as error:
+            failures.append(self._failure(f"{path}: {error}; thread names are not read"))
+            return {}
+        if not stat.S_ISREG(info.st_mode):
+            # Opening a FIFO would block this reader.
+            failures.append(self._failure(f"{path}: not a regular file; thread names are not read"))
+            return {}
+        try:
             raw = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             return {}

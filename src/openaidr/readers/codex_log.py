@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import stat
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -116,6 +117,13 @@ class CodexLogs:
         if not versions:
             return cls(None, "no_log_root")
         path = root / max(versions)[1]
+        try:
+            mode = path.stat().st_mode
+        except OSError as error:
+            return cls(None, "log_root_unreadable", f"{path}: {error}")
+        if not stat.S_ISREG(mode):
+            # Opening a FIFO would block this reader.
+            return cls(None, "log_root_unreadable", f"{path}: not a regular file")
         logs = cls(path, "applied")
         try:
             logs._db = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=2.0)
