@@ -1380,12 +1380,17 @@ def _leaf_id(session_id: str) -> str | None:
 
 
 def _sub_agent_call(store: Path) -> str | None:
-    """The call that started a sub-agent's store, read from its meta row."""
+    """The call that started a sub-agent's store, read from its meta row.
+
+    Opening a FIFO would block this reader.
+    """
     try:
+        if not stat.S_ISREG(store.stat().st_mode):
+            return None
         connection = sqlite3.connect(
             f"{store.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_SECONDS
         )
-    except sqlite3.Error:
+    except (OSError, sqlite3.Error):
         return None
     try:
         row = connection.execute("SELECT value FROM meta WHERE key = '0'").fetchone()
