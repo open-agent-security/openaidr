@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
 
 from openaidr.readers.base import Window
 from openaidr.readers.cursor import CursorReader
-from tests.fixtures.cursor_store import Conversation, write_server_metadata, write_transcript
+from tests.fixtures.cursor_store import (
+    T0,
+    Conversation,
+    turn_start,
+    write_log,
+    write_server_metadata,
+    write_transcript,
+)
 
 
 @pytest.fixture
@@ -165,3 +173,29 @@ def test_server_metadata_that_is_not_a_file_does_not_block_the_read(home: Path, 
     assert [f.message for f in failures] == [
         f"{metadata}: not a regular file; its server is named by its identifier"
     ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_fifo_store_does_not_block_a_log_collect_file(home: Path, logs: Path) -> None:
+    """A log event lists every store to see which sub-agent a call started.
+    Opening a FIFO at `store.db` would block that listing."""
+    reader = _reader(home, logs)
+    conversation = Conversation("a1")
+    conversation.user("go")
+    store = conversation.write(home / "chats")
+    log = write_log(logs, [turn_start(T0, "a1", "req-1")])
+
+    first, failures = reader.collect_file(store)
+    assert failures == []
+    assert [s.session_id for s in first] == ["cursor:a1"]
+
+    store.with_name(store.name + "-wal").unlink(missing_ok=True)
+    store.with_name(store.name + "-shm").unlink(missing_ok=True)
+    store.unlink()
+    os.mkfifo(store)
+
+    sessions, failures = reader.collect_file(log)
+    assert sessions == []
+    assert [f.message for f in failures] == [f"{store}: not a regular file"]
+    assert "cursor:a1" not in reader._digests
+    assert "cursor:a1" not in reader._cli_ids
