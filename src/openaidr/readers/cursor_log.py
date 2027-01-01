@@ -331,6 +331,21 @@ class CursorLogs:
             if not (name.startswith(LOG_PREFIX) and name.endswith(LOG_SUFFIX)):
                 continue
             path = self.root / name
+            try:
+                mode = path.stat().st_mode
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                present.add(path)
+                failures.append(f"{path}: {error}; its usage and MCP failures are not read")
+                continue
+            if not stat.S_ISREG(mode):
+                # A missing log drops its parse. A directory at that path is
+                # not a log either, and the last parse would otherwise stay.
+                failures.append(
+                    f"{path}: not a regular file; its usage and MCP failures are not read"
+                )
+                continue
             present.add(path)
             state = self._files.setdefault(path, _File())
             try:

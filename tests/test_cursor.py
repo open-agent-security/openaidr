@@ -1005,6 +1005,51 @@ def test_a_log_root_replaced_by_a_file_drops_the_parsed_logs(tmp_path: Path) -> 
     assert failures == [f"{root}: not a directory"]
 
 
+def test_a_log_replaced_by_a_directory_drops_the_parsed_log(tmp_path: Path) -> None:
+    """A missing log drops what was parsed. A directory at that path is not a
+    log either, so it drops the parse too. A file that is there and cannot be
+    read keeps it. Another log's parse stays.
+    """
+    root = tmp_path / "logs"
+    kept = cs.write_log(
+        root,
+        [
+            cs.turn_start(T0, "a1", "req-1"),
+            cs.usage(T0, "gpt-5.5", input_tokens=10, output_tokens=1),
+        ],
+    )
+    gone = root / "session-2026-10-21T00-00-00-000Z-100-2.log"
+    gone.write_text(kept.read_text(encoding="utf-8"), encoding="utf-8")
+    logs = CursorLogs(root)
+    state, failures = logs.refresh()
+    assert state is None and failures == []
+    assert set(logs._files) == {kept, gone}
+    held = logs._files[kept]
+
+    original_open = Path.open
+
+    def deny(candidate: Path, *args, **kwargs):
+        if candidate == gone:
+            raise PermissionError("denied")
+        return original_open(candidate, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Path, "open", deny)
+        state, failures = logs.refresh()
+    assert state is None and failures
+    assert gone in logs._files
+    assert logs._files[kept] is held
+
+    gone.unlink()
+    gone.mkdir()
+    state, failures = logs.refresh()
+
+    assert state is None
+    assert failures == [f"{gone}: not a regular file; its usage and MCP failures are not read"]
+    assert set(logs._files) == {kept}
+    assert logs._files[kept] is held
+
+
 def test_a_changed_server_metadata_file_rebuilds_every_session(home: Path, logs: Path) -> None:
     """`SERVER_METADATA.json` names no project directory to narrow a rebuild
     to, so a change to it rebuilds every session a watcher has read; only
