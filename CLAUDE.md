@@ -8,16 +8,18 @@ an agent did*, never what that means: no scoring, no identity resolution, no
 findings, and no upload path.
 
 **It reads six agent kinds today: `claude-code`, `devin`, `codex`, `cursor`, `pi` and `opencode`.**
-Claude Code is read through `adr-sensor`; Devin CLI through an OpenAIDR-owned
-reader of its SQLite store and run logs (`docs/specs/devin-cli.md`); Codex
-through an OpenAIDR-owned reader of its rollouts and log database, on the Claude
-Code reader's design (`docs/specs/codex.md`); the Cursor CLI through an
-OpenAIDR-owned reader of its chat stores and debug log (`docs/specs/cursor.md`),
-and the Cursor desktop app's agent panel through the same reader, from its
-`state.vscdb` and structured log (ADR-0039). Pi is read from its JSONL session
-files (`docs/specs/pi.md`) and OpenCode from its `opencode.db`
-(`docs/specs/opencode.md`), each by an OpenAIDR-owned reader. `adr-sensor` parses six kinds;
-this package instantiates one of them. Do not describe the others as supported.
+Claude Code is read through `adr-sensor`. Devin is read by an OpenAIDR-owned
+reader of its SQLite store and run logs (`docs/specs/devin-cli.md`). Codex is
+read by an OpenAIDR-owned reader of its rollouts and log database
+(`docs/specs/codex.md`). The Cursor CLI is read by an OpenAIDR-owned reader of
+its chat stores and debug log (`docs/specs/cursor.md`). The Cursor desktop
+app's agent panel uses the same reader, from `state.vscdb` and the structured
+log (ADR-0039).
+
+Pi is read from its JSONL session files (`docs/specs/pi.md`).
+OpenCode is read from its `opencode.db` (`docs/specs/opencode.md`).
+`adr-sensor` parses six kinds. This package uses only its Claude Code parser.
+Do not describe the other `adr-sensor` kinds as supported.
 
 Apache-2.0, and deliberately plumbing rather than judgement. Every new agent
 format is coverage a contributor can add without touching anything that
@@ -41,16 +43,18 @@ uv run openaidr sessions --help            # the sessions command
 
 ## Architecture
 
-OpenAIDR turns each agent kind's on-disk session state into one model, without
-letting kind-specific quirks — or the dependency that parses them — leak past
-that boundary.
+OpenAIDR turns each agent kind's on-disk session state into one model.
+A kind's quirks stay in that kind's reader.
 
-**Session parsing is not ours.** [`adr-sensor`](https://github.com/uber/ADR)
-(Apache-2.0, Uber's ADR project) reads the six agent formats it supports, and
-is confined behind an adapter: upstream types convert at the boundary and never
-appear elsewhere in the codebase. Any one agent kind can instead be backed by an
-OpenAIDR-owned reader on the same contract — per kind, not all-or-nothing — which
-is what bounds dependency risk to a single module.
+**Claude Code parsing uses `adr-sensor`.** [`adr-sensor`](https://github.com/uber/ADR)
+(Apache-2.0, Uber's ADR project) parses six agent formats.
+This package instantiates only its Claude Code parser.
+Upstream types convert at the reader boundary.
+They never appear elsewhere in the codebase.
+
+Every other kind that this package reads uses an OpenAIDR-owned reader
+on the same contract. The choice is per kind.
+That choice bounds dependency risk to the Claude Code reader.
 
 **Three nested levels.** A session is one agent conversation; a turn is one
 exchange; a tool call is one invocation and its outcome. Normalisation happens
