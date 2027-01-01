@@ -1,15 +1,16 @@
 ---
 name: release-openaidr
-description: Use when cutting a new openaidr PyPI release. Walks through version bump, release-notes drafting, pre-flight checks, tag, and push — enforces the publish-pypi.yml notes-file gate so the GitHub Releases page can't silently drift from PyPI.
+description: Use when cutting a new openaidr PyPI release. Walks through version bump, release-notes drafting, pre-flight checks, and starting the publish workflow — enforces the publish-pypi.yml notes-file gate so the GitHub Releases page can't silently drift from PyPI.
 ---
 
 # release-openaidr
 
 End-to-end release procedure for the `openaidr` distribution.
 `.github/workflows/publish-pypi.yml` enforces the machine-checkable gates
-(tag on main, tag matches both version strings, notes file present, four
-CI gates green). This skill is the human-side counterpart: it drafts the
-notes with judgment, runs the pre-flight checks, and pushes the tag.
+(commit on main, both version strings equal and not released, notes file
+present, four CI gates green). This skill is the human-side counterpart: it
+drafts the notes with judgment, runs the pre-flight checks, and starts the
+workflow.
 
 **Announce at start:** "I'm using the release-openaidr skill to cut a new
 openaidr release."
@@ -35,7 +36,6 @@ Run from the repo root. Stop and ask if any fails — do not "fix" a dirty
 tree or out-of-sync main automatically, those signal in-flight work.
 
 ```bash
-git rev-parse --abbrev-ref HEAD                    # must be main
 git status --porcelain                             # must be empty
 git fetch --tags origin
 git rev-parse --verify "v<version>" 2>/dev/null    # MUST FAIL — tag must not exist
@@ -189,42 +189,53 @@ gh pr create --title "release: <version>" --body "Release prep for <version>.
 
 - Bumps \`pyproject.toml\` and \`__version__\` to <version>
 - Adds release notes at \`docs/releases/v<version>.md\`
-- After merge: tag \`v<version>\` on main and push to trigger PyPI publish + GitHub Release"
+- After merge: start \`publish-pypi.yml\` with the merged commit. It tags, publishes to PyPI and makes the GitHub Release"
 ```
+
+In a Claude Code cloud session, open the PR with the built-in GitHub tools.
+The session's GitHub proxy blocks `gh pr`, which uses GraphQL.
 
 Surface the PR URL. **Stop here.** The user reviews and merges.
 
-### Step 6. After merge: tag + push
+### Step 6. After merge: start the publish workflow
 
-After the user confirms the PR merged, on a clean main:
+Start this step only after the user confirms that the PR merged. Select the
+commit, and show the user what it ships:
 
 ```bash
-git checkout main
-git pull --ff-only
-git tag v<version>
-git push origin v<version>
+git fetch --tags origin
+commit=$(git rev-parse origin/main)
+git show "$commit:pyproject.toml" | grep '^version'      # must be <version>
+git log --oneline "$(git describe --tags --abbrev=0 --match 'v*.*.*' "$commit")..$commit"
 ```
 
-The tag-triggered run registers asynchronously, so `--limit 1` can grab a
-stale earlier run. Poll for the run tied to the tagged commit:
+Another PR can merge while the release PR is open. If the log has a
+user-visible commit that the notes do not name, fix the notes in a PR first.
+Then do this step again.
+
+Start the workflow with that commit. Do not push a tag. The workflow makes
+`v<version>` after the gates pass, just before the upload to PyPI.
 
 ```bash
-tag_sha=$(git rev-parse "v<version>^{commit}")
-run_id=""
-until [ -n "$run_id" ]; do
-  run_id=$(gh run list --repo open-agent-security/openaidr \
-    --workflow publish-pypi.yml --commit "$tag_sha" \
-    --json databaseId --jq '.[0].databaseId // empty')
-  [ -z "$run_id" ] && sleep 5
-done
-gh run watch --repo open-agent-security/openaidr "$run_id"
+run_id=$(gh api -X POST repos/open-agent-security/openaidr/actions/workflows/publish-pypi.yml/dispatches \
+  -f ref=main -f "inputs[commit]=$commit" -F return_run_details=true --jq .workflow_run_id)
+until [ "$(gh api "repos/open-agent-security/openaidr/actions/runs/$run_id" --jq .status)" = completed ]; do sleep 15; done
+gh api "repos/open-agent-security/openaidr/actions/runs/$run_id" --jq '.conclusion + " " + .html_url'
+```
+
+If `build` fails, nothing shipped and no tag exists. Fix the cause on main and
+do this step again with the new commit. If a later job fails, rerun only the
+failed jobs, because a new run refuses a version that has a tag:
+
+```bash
+gh api -X POST "repos/open-agent-security/openaidr/actions/runs/$run_id/rerun-failed-jobs"
 ```
 
 ### Step 7. Verify
 
 ```bash
 curl -s https://pypi.org/pypi/openaidr/json | python3 -c 'import json,sys; print(sorted(json.load(sys.stdin)["releases"]))'
-gh release view v<version> --repo open-agent-security/openaidr --json name,body
+gh api repos/open-agent-security/openaidr/releases/tags/v<version> --jq '.name, .body'
 uvx --from openaidr==<version> openaidr --version    # installs from PyPI, must print <version>
 ```
 
@@ -255,11 +266,13 @@ Nothing else about the first release differs: same notes file, same gates.
 ## Failure modes this prevents
 
 1. **On PyPI but not on GitHub Releases.** The workflow's notes-file gate
-   runs before publish: no notes file at the tag → no PyPI upload.
+   runs before publish: no notes file at the commit → no PyPI upload.
 2. **Notes file is a raw commit dump.** Step 3's judgment guidelines.
-3. **Tagging a non-main commit.** The workflow's "Verify tag is on main".
-4. **Tag ≠ `pyproject.toml` version, or `__version__` drift.** Two
-   separate workflow steps; Step 4 keeps them moving together.
+3. **Releasing a commit that is not on main, or before the release PR
+   merged.** The workflow refuses both. In the second case the commit still
+   has the previous version, which has a tag.
+4. **`__version__` drift.** A workflow step compares it with
+   `pyproject.toml`; Step 4 keeps them moving together.
 5. **Forgetting to refresh `uv.lock`.** `uv sync --frozen` fails in the
    build job; Step 4 bumps the lock to avoid the round-trip.
 6. **Silent span-identity or model-shape drift.** Step 2b — the one
