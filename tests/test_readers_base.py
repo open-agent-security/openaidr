@@ -1,7 +1,12 @@
+import os
+import sys
 from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
 
 from openaidr.model import Session
-from openaidr.readers.base import ReaderFailure, Window, collect_from
+from openaidr.readers.base import ReaderFailure, Window, collect_from, not_a_store_file
 
 
 class _StubReader:
@@ -69,3 +74,29 @@ def test_one_failing_kind_is_isolated_and_reported() -> None:
     assert len(failures) == 1
     assert failures[0].agent_kind == "cursor"
     assert "unreadable database" in failures[0].message
+
+
+def test_a_regular_store_file_is_present(tmp_path: Path) -> None:
+    path = tmp_path / "store.db"
+    path.write_bytes(b"sqlite")
+    assert not_a_store_file(path) is False
+
+
+def test_a_missing_store_or_a_path_that_is_not_a_file_counts_as_gone(tmp_path: Path) -> None:
+    missing = tmp_path / "gone.db"
+    assert not_a_store_file(missing) is True
+
+    directory = tmp_path / "dir.db"
+    directory.mkdir()
+    assert not_a_store_file(directory) is True
+
+    parent = tmp_path / "not-a-dir"
+    parent.write_text("file", encoding="utf-8")
+    assert not_a_store_file(parent / "store.db") is True
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs mkfifo")
+def test_a_fifo_store_counts_as_gone(tmp_path: Path) -> None:
+    path = tmp_path / "store.db"
+    os.mkfifo(path)
+    assert not_a_store_file(path) is True

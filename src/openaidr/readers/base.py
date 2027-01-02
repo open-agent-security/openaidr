@@ -6,6 +6,7 @@ per-kind choice made on measured fidelity, and it reaches no consumer.
 
 from __future__ import annotations
 
+import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -60,6 +61,20 @@ class IncrementalReader(Protocol):
         knowledge of the kind's layout (ADR-0023).
         """
         ...
+
+
+def not_a_store_file(path: Path) -> bool:
+    """True when `path` is not a store file on disk.
+
+    A missing path, a path that is not a regular file, and a parent that is
+    not a directory all count. Any other stat failure does not.
+    """
+    try:
+        return not stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
 
 
 def collect_from(

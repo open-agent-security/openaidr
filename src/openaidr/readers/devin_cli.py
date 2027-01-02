@@ -47,7 +47,7 @@ from openaidr.model import (
     Turn,
     span_id,
 )
-from openaidr.readers.base import ReaderFailure, Window
+from openaidr.readers.base import ReaderFailure, Window, not_a_store_file
 from openaidr.readers.devin_cli_log import LOCKS, LOGS, Placement, RunLogs
 from openaidr.toolclass import canonical_arguments, class_of_acp_kind, tool_class
 from openaidr.toolnames import split_tool_name
@@ -89,20 +89,6 @@ def default_root() -> Path:
     data = os.environ.get("XDG_DATA_HOME")
     base = Path(data) if data else Path(os.path.expanduser("~")) / ".local" / "share"
     return base / "devin" / "cli"
-
-
-def _no_store_file(path: Path) -> bool:
-    """True when `path` is not a store file on disk.
-
-    A missing path, a path that is not a regular file, and a parent that is
-    not a directory all count. Any other stat failure does not.
-    """
-    try:
-        return not stat.S_ISREG(path.stat().st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return True
-    except OSError:
-        return False
 
 
 @dataclass(frozen=True)
@@ -223,7 +209,7 @@ class DevinCliReader:
         if store is None:
             # Absence is not a failed read. A busy store, a bad schema, or an
             # unreadable file still holds the sessions the digests name.
-            if _no_store_file(store_path):
+            if not_a_store_file(store_path):
                 self._emitted.clear()
             return [], failures
         logs = RunLogs.load(self._root)
