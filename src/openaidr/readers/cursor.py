@@ -51,7 +51,7 @@ from openaidr.model import (
     Turn,
     span_id,
 )
-from openaidr.readers.base import ReaderFailure, Window
+from openaidr.readers.base import ReaderFailure, Window, not_a_store_file
 from openaidr.readers.cursor_ide_log import LOG_NAME as IDE_LOG_NAME
 from openaidr.readers.cursor_ide_log import CursorIdeLogs
 from openaidr.readers.cursor_log import (
@@ -1077,7 +1077,7 @@ class CursorReader:
         sessions: list[Session | None] = []
         for store in stores:
             session = self._read(store, root_state, failures)
-            if session is None and _missing(store):
+            if session is None and not_a_store_file(store):
                 self._forget_cli_agent(store.parent.name)
             elif session is not None:
                 self._cli_ids.add(session.session_id)
@@ -1355,20 +1355,6 @@ def _sidecar_text(path: Path) -> str:
     if not stat.S_ISREG(path.stat().st_mode):
         raise OSError("not a regular file")
     return path.read_text(encoding="utf-8")
-
-
-def _missing(path: Path) -> bool:
-    """True when `path` is not a store file on disk.
-
-    A missing path, a path that is not a regular file, and a parent that is
-    not a directory all count. Any other stat failure does not.
-    """
-    try:
-        return not stat.S_ISREG(path.stat().st_mode)
-    except (FileNotFoundError, NotADirectoryError):
-        return True
-    except OSError:
-        return False
 
 
 def _leaf_id(session_id: str) -> str | None:
